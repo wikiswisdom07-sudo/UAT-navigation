@@ -1,0 +1,570 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { KeyRound, Save, Shield, Users } from 'lucide-react';
+import { AdminLayout } from '../../components/admin/AdminLayout';
+import { Button } from '../../components/ui/Button';
+import { useAdminAuth } from '../../context/AdminAuthContext';
+import {
+  fetchSettingsAndCampusAdmin,
+  updateCampusAndSettingsAdmin,
+  updateMembershipRoleAdmin,
+  type AdminMembershipRow,
+} from '../../lib/services/adminDataService';
+import { getSupabaseClient } from '../../lib/supabase/client';
+import type { AdminRole } from '../../lib/supabase/schema.types';
+import { validateCoordinates } from '../../lib/validation/locationValidation';
+
+const MAP_PROVIDER_OPTIONS = [
+  { id: 'leaflet_osm', label: 'OpenStreetMap (Leaflet default)' },
+  { id: 'google_roadmap', label: 'Google Maps — Roadmap' },
+  { id: 'google_satellite', label: 'Google Maps — Satellite' },
+  { id: 'google_hybrid', label: 'Google Maps — Hybrid' },
+];
+
+export function AdminSettingsPage() {
+  const { user, membership } = useAdminAuth();
+  const isSuperAdmin = membership?.role === 'super_admin';
+
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [campusId, setCampusId] = useState('');
+  const [campusName, setCampusName] = useState('');
+  const [campusAddress, setCampusAddress] = useState('');
+  const [campusDescription, setCampusDescription] = useState('');
+  const [centerLatInput, setCenterLatInput] = useState('');
+  const [centerLngInput, setCenterLngInput] = useState('');
+
+  const [appName, setAppName] = useState('UAT Navigate');
+  const [landingTagline, setLandingTagline] = useState('Your Campus. Your Direction.');
+  const [publicContactEmail, setPublicContactEmail] = useState('');
+  const [defaultZoom, setDefaultZoom] = useState('16');
+  const [enabledProviders, setEnabledProviders] = useState<string[]>(['leaflet_osm']);
+
+  const [memberships, setMemberships] = useState<AdminMembershipRow[]>([]);
+
+  // TOTP MFA State
+  const [mfaVerifiedCount, setMfaVerifiedCount] = useState(0);
+  const [mfaQrDataUrl, setMfaQrDataUrl] = useState<string | null>(null);
+  const [mfaFactorId, setMfaFactorId] = useState<string | null>(null);
+  const [mfaSecret, setMfaSecret] = useState<string | null>(null);
+  const [mfaVerifyCode, setMfaVerifyCode] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+
+  const loadSettings = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchSettingsAndCampusAdmin();
+      if (data.campus) {
+        setCampusId(data.campus.id);
+        setCampusName(data.campus.name);
+        setCampusAddress(data.campus.address ?? '');
+        setCampusDescription(data.campus.description ?? '');
+        setCenterLatInput(
+          data.campus.center_lat !== null ? String(data.campus.center_lat) : '',
+        );
+        setCenterLngInput(
+          data.campus.center_lng !== null ? String(data.campus.center_lng) : '',
+        );
+      }
+      if (data.settings) {
+        setAppName(data.settings.public_app_name);
+        setLandingTagline(data.settings.landing_tagline ?? '');
+        setPublicContactEmail(data.settings.public_contact_email ?? '');
+        setDefaultZoom(String(data.settings.default_zoom));
+        setEnabledProviders(data.settings.enabled_map_providers);
+      }
+      setMemberships(data.memberships);
+
+      const supabase = getSupabaseClient();
+      if (supabase) {
+        const { data: factors } = await supabase.auth.mfa.listFactors();
+        const verified = factors?.totp?.filter((f) => f.status === 'verified') ?? [];
+        setMfaVerifiedCount(verified.length);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load settings.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadSettings();
+  }, []);
+
+  const toggleProvider = (providerId: string) => {
+    setEnabledProviders((prev) => {
+      if (prev.includes(providerId)) {
+        const next = prev.filter((p) => p !== providerId);
+        return next.length > 0 ? next : ['leaflet_osm'];
+      }
+      return [...prev, providerId];
+    });
+  };
+
+  const handleSaveSettings = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!user || !isSuperAdmin || !campusId) return;
+    setError(null);
+    setNotice(null);
+
+    const coordCheck = validateCoordinates(centerLatInput, centerLngInput);
+    if (!coordCheck.valid) {
+      setError(coordCheck.error ?? 'Invalid campus center coordinates.');
+      return;
+    }
+
+    const zoomNum = Number.parseInt(defaultZoom, 10);
+    if (Number.isNaN(zoomNum) || zoomNum < 10 || zoomNum > 20) {
+      setError('Default map zoom must be between 10 and 20.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await updateCampusAndSettingsAdmin({
+        campusId,
+        campusName: campusName.trim(),
+        campusAddress: campusAddress.trim() || null,
+        campusDescription: campusDescription.trim() || null,
+        centerLat: coordCheck.latitude,
+        centerLng: coordCheck.longitude,
+        appName: appName.trim() || 'UAT Navigate',
+        landingTagline: landingTagline.trim() || null,
+        publicContactEmail: publicContactEmail.trim() || null,
+        defaultZoom: zoomNum,
+        enabledMapProviders: enabledProviders,
+        actorUserId: user.id,
+      });
+      setNotice('Campus metadata and application settings updated.');
+      await loadSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update settings.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEnrollTotp = async () => {
+    const supabase = getSupabaseClient();
+    if (!supabase) return;
+    setError(null);
+    setNotice(null);
+    setMfaBusy(true);
+
+    try {
+      const { data, error: enrollErr } = await supabase.auth.mfa.enroll({
+        factorType: 'totp',
+        friendlyName: 'UAT Navigate Authenticator',
+      });
+      if (enrollErr || !data) {
+        throw new Error(enrollErr?.message ?? 'Could not initialize TOTP enrollment.');
+      }
+      setMfaFactorId(data.id);
+      setMfaQrDataUrl(data.totp.qr_code);
+      setMfaSecret(data.totp.secret);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'MFA enrollment error.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleVerifyTotpEnrollment = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const supabase = getSupabaseClient();
+    if (!supabase || !mfaFactorId) return;
+    setError(null);
+    setMfaBusy(true);
+
+    try {
+      const { data: challengeData, error: challengeErr } =
+        await supabase.auth.mfa.challenge({ factorId: mfaFactorId });
+      if (challengeErr || !challengeData) {
+        throw new Error(challengeErr?.message ?? 'Failed to issue MFA challenge.');
+      }
+
+      const { error: verifyErr } = await supabase.auth.mfa.verify({
+        factorId: mfaFactorId,
+        challengeId: challengeData.id,
+        code: mfaVerifyCode.trim(),
+      });
+      if (verifyErr) {
+        throw new Error(verifyErr.message);
+      }
+
+      setMfaFactorId(null);
+      setMfaQrDataUrl(null);
+      setMfaSecret(null);
+      setMfaVerifyCode('');
+      setNotice('Two-factor authentication (TOTP) is now active on your administrator account.');
+      await loadSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not verify TOTP code.');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleRoleUpdate = async (
+    targetMembership: AdminMembershipRow,
+    role: AdminRole,
+    isActive: boolean,
+  ) => {
+    if (!isSuperAdmin) return;
+    setError(null);
+    setNotice(null);
+    try {
+      await updateMembershipRoleAdmin(targetMembership.id, role, isActive);
+      setNotice(`Updated permissions for ${targetMembership.email}.`);
+      await loadSettings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update administrator role.');
+    }
+  };
+
+  return (
+    <AdminLayout
+      title="Campus & Portal Settings"
+      subtitle="Verified Toru-Orua campus center, map layers, authenticator security, and admin access"
+    >
+      {error ? (
+        <div
+          role="alert"
+          className="mb-4 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637]"
+        >
+          {error}
+        </div>
+      ) : null}
+
+      {notice ? (
+        <div className="mb-4 rounded-[var(--radius-control)] border border-[#39865F]/30 bg-[#E6EFE9] p-3 text-xs text-[#205A3E]">
+          {notice}
+        </div>
+      ) : null}
+
+      {loading ? (
+        <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-8 text-sm text-[#61736B]">
+          Loading settings...
+        </div>
+      ) : (
+        <div className="space-y-8">
+          {/* Campus & Application Settings */}
+          <form
+            onSubmit={handleSaveSettings}
+            className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
+                <h2 className="text-base font-bold text-[#17231E]">
+                  Campus Center &amp; Map Configuration
+                </h2>
+              </div>
+              {!isSuperAdmin ? (
+                <span className="text-xs text-[#61736B]">Super Admin edit access only</span>
+              ) : null}
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">Campus Name</label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={campusName}
+                  onChange={(e) => setCampusName(e.target.value)}
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Public App Name
+                </label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={appName}
+                  onChange={(e) => setAppName(e.target.value)}
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Verified Campus Center Latitude (WGS84)
+                </label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={centerLatInput}
+                  onChange={(e) => setCenterLatInput(e.target.value)}
+                  placeholder="Leave blank until field-verified"
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm tabular-nums disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Verified Campus Center Longitude (WGS84)
+                </label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={centerLngInput}
+                  onChange={(e) => setCenterLngInput(e.target.value)}
+                  placeholder="Leave blank until field-verified"
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm tabular-nums disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Campus Address
+                </label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={campusAddress}
+                  onChange={(e) => setCampusAddress(e.target.value)}
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Default Map Zoom (10–20)
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={20}
+                  disabled={!isSuperAdmin}
+                  value={defaultZoom}
+                  onChange={(e) => setDefaultZoom(e.target.value)}
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Public Tagline
+                </label>
+                <input
+                  type="text"
+                  disabled={!isSuperAdmin}
+                  value={landingTagline}
+                  onChange={(e) => setLandingTagline(e.target.value)}
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Public Contact Email (optional)
+                </label>
+                <input
+                  type="email"
+                  disabled={!isSuperAdmin}
+                  value={publicContactEmail}
+                  onChange={(e) => setPublicContactEmail(e.target.value)}
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-[#17231E]">
+                  Campus Overview Note
+                </label>
+                <textarea
+                  rows={2}
+                  disabled={!isSuperAdmin}
+                  value={campusDescription}
+                  onChange={(e) => setCampusDescription(e.target.value)}
+                  className="mt-1.5 w-full rounded-[var(--radius-control)] border border-[#C3D2C8] p-3 text-sm disabled:bg-[#F3F7F4]"
+                />
+              </div>
+
+              <div className="sm:col-span-2">
+                <p className="text-xs font-semibold text-[#17231E]">Enabled Basemap Providers</p>
+                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {MAP_PROVIDER_OPTIONS.map((opt) => (
+                    <label
+                      key={opt.id}
+                      className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 py-2 text-xs text-[#17231E]"
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!isSuperAdmin}
+                        checked={enabledProviders.includes(opt.id)}
+                        onChange={() => toggleProvider(opt.id)}
+                        className="h-4 w-4 rounded border-[#C3D2C8] text-[#205A3E]"
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {isSuperAdmin ? (
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary" size="md" disabled={saving}>
+                  <Save className="h-4 w-4" aria-hidden="true" />
+                  <span>{saving ? 'Saving Settings...' : 'Save Settings'}</span>
+                </Button>
+              </div>
+            ) : null}
+          </form>
+
+          {/* Personal Administrator TOTP Two-Factor Authentication */}
+          <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-4">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
+              <h2 className="text-base font-bold text-[#17231E]">
+                Two-Factor Authentication (TOTP)
+              </h2>
+            </div>
+
+            <p className="text-sm text-[#43554D]">
+              Verified authenticator factors on your account:{' '}
+              <strong className="text-[#17231E]">{mfaVerifiedCount}</strong>
+            </p>
+
+            {mfaQrDataUrl ? (
+              <form
+                onSubmit={handleVerifyTotpEnrollment}
+                className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-4 space-y-4 max-w-md"
+              >
+                <p className="text-xs font-semibold text-[#17231E]">
+                  Scan this QR code in your authenticator app and enter the 6-digit code to finish:
+                </p>
+                <img
+                  src={mfaQrDataUrl}
+                  alt="TOTP authenticator QR code"
+                  className="h-40 w-40 rounded border border-[#DCE5DF] bg-white p-2"
+                />
+                {mfaSecret ? (
+                  <p className="text-xs text-[#43554D] break-all">
+                    Manual key: <code className="font-mono font-semibold">{mfaSecret}</code>
+                  </p>
+                ) : null}
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={mfaVerifyCode}
+                    onChange={(e) => setMfaVerifyCode(e.target.value)}
+                    placeholder="6-digit code"
+                    className="min-h-[40px] flex-1 rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-sm"
+                  />
+                  <Button type="submit" variant="primary" size="sm" disabled={mfaBusy}>
+                    Verify
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void handleEnrollTotp()}
+                disabled={mfaBusy}
+              >
+                {mfaBusy
+                  ? 'Preparing...'
+                  : mfaVerifiedCount > 0
+                    ? 'Add Backup Authenticator App'
+                    : 'Set Up Authenticator App (Recommended)'}
+              </Button>
+            )}
+          </section>
+
+          {/* Admin Memberships (Super Admin Only) */}
+          {isSuperAdmin ? (
+            <section className="overflow-hidden rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white shadow-[var(--shadow-card)]">
+              <div className="flex items-center gap-2 border-b border-[#DCE5DF] px-6 py-4">
+                <Users className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
+                <h2 className="text-base font-bold text-[#17231E]">
+                  Administrator Access &amp; Roles
+                </h2>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-[#DCE5DF] bg-[#F3F7F4] font-semibold text-[#43554D]">
+                    <tr>
+                      <th className="px-5 py-3">Administrator</th>
+                      <th className="px-5 py-3">Role</th>
+                      <th className="px-5 py-3">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#DCE5DF]">
+                    {memberships.map((m) => {
+                      const isSelf = m.user_id === user?.id;
+                      return (
+                        <tr key={m.id}>
+                          <td className="px-5 py-3">
+                            <p className="font-semibold text-[#17231E]">
+                              {m.full_name ?? m.email}
+                            </p>
+                            <p className="text-[#61736B]">{m.email}</p>
+                          </td>
+                          <td className="px-5 py-3">
+                            <select
+                              disabled={isSelf}
+                              value={m.role}
+                              onChange={(e) =>
+                                void handleRoleUpdate(
+                                  m,
+                                  e.target.value as AdminRole,
+                                  m.is_active,
+                                )
+                              }
+                              aria-label={`Role for ${m.email}`}
+                              className="min-h-[36px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs disabled:bg-[#F3F7F4]"
+                            >
+                              <option value="super_admin">Super Administrator</option>
+                              <option value="reviewer">Reviewer</option>
+                              <option value="campus_mapper">Campus Mapper</option>
+                            </select>
+                          </td>
+                          <td className="px-5 py-3">
+                            <button
+                              type="button"
+                              disabled={isSelf}
+                              onClick={() =>
+                                void handleRoleUpdate(m, m.role, !m.is_active)
+                              }
+                              className={`rounded-md border px-2.5 py-1 font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                                m.is_active
+                                  ? 'border-[#39865F]/40 bg-[#E6EFE9] text-[#205A3E]'
+                                  : 'border-[#ED2637]/30 bg-[#FDECEE] text-[#ED2637]'
+                              }`}
+                            >
+                              {isSelf
+                                ? 'Active (Current User)'
+                                : m.is_active
+                                  ? 'Active'
+                                  : 'Suspended'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+        </div>
+      )}
+    </AdminLayout>
+  );
+}

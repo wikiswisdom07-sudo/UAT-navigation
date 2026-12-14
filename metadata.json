@@ -1,0 +1,6 @@
+{
+  "name": "UAT Navigate",
+  "description": "Web-based GIS campus navigation prototype for the University of Africa, Toru-Orua (UAT). Your Campus. Your Direction.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

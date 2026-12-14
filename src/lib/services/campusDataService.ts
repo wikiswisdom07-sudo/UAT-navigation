@@ -1,0 +1,277 @@
+import { getSupabaseClient, isSupabaseConfigured } from '../supabase/client';
+import type { Database } from '../supabase/schema.types';
+
+export type CampusRow = Database['public']['Tables']['campuses']['Row'];
+export type CategoryRow = Database['public']['Tables']['location_categories']['Row'];
+export type FacultyRow = Database['public']['Tables']['faculties']['Row'];
+export type DepartmentRow = Database['public']['Tables']['departments']['Row'];
+export type LocationRow = Database['public']['Tables']['campus_locations']['Row'];
+export type EntranceRow = Database['public']['Tables']['location_entrances']['Row'];
+export type PhotoRow = Database['public']['Tables']['location_photos']['Row'];
+export type AppSettingsRow = Database['public']['Tables']['application_settings']['Row'];
+
+export interface PublicLocationRecord extends LocationRow {
+  category_name: string;
+  category_slug: string;
+  faculty_name: string | null;
+  department_name: string | null;
+  parent_location_name: string | null;
+  primary_photo_url: string | null;
+  primary_photo_alt: string | null;
+}
+
+export interface PublicDirectoryBundle {
+  configured: boolean;
+  campus: CampusRow | null;
+  settings: AppSettingsRow | null;
+  categories: CategoryRow[];
+  faculties: FacultyRow[];
+  departments: DepartmentRow[];
+  locations: PublicLocationRecord[];
+  error: string | null;
+}
+
+export interface PublicLocationDetailBundle {
+  configured: boolean;
+  location: PublicLocationRecord | null;
+  entrances: EntranceRow[];
+  photos: Array<PhotoRow & { publicUrl: string }>;
+  subLocations: PublicLocationRecord[];
+  error: string | null;
+}
+
+export function resolvePublishedPhotoUrl(storageBucket: string, storagePath: string): string | null {
+  const supabase = getSupabaseClient();
+  if (!supabase || storageBucket !== 'campus-photos-published') {
+    return null;
+  }
+  const { data } = supabase.storage.from(storageBucket).getPublicUrl(storagePath);
+  return data.publicUrl ?? null;
+}
+
+export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
+  const supabase = getSupabaseClient();
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      configured: false,
+      campus: null,
+      settings: null,
+      categories: [],
+      faculties: [],
+      departments: [],
+      locations: [],
+      error: null,
+    };
+  }
+
+  try {
+    const [
+      campusRes,
+      settingsRes,
+      categoriesRes,
+      facultiesRes,
+      departmentsRes,
+      locationsRes,
+      photosRes,
+    ] = await Promise.all([
+      supabase
+        .from('campuses')
+        .select('*')
+        .eq('publication_status', 'published')
+        .limit(1)
+        .maybeSingle(),
+      supabase.from('application_settings').select('*').eq('id', 1).maybeSingle(),
+      supabase
+        .from('location_categories')
+        .select('*')
+        .eq('is_active', true)
+        .order('display_order', { ascending: true }),
+      supabase
+        .from('faculties')
+        .select('*')
+        .eq('publication_status', 'published')
+        .order('name', { ascending: true }),
+      supabase
+        .from('departments')
+        .select('*')
+        .eq('publication_status', 'published')
+        .order('name', { ascending: true }),
+      supabase
+        .from('campus_locations')
+        .select('*')
+        .eq('publication_status', 'published')
+        .eq('verification_status', 'verified')
+        .order('name', { ascending: true }),
+      supabase
+        .from('location_photos')
+        .select('*')
+        .eq('publication_status', 'published')
+        .eq('storage_bucket', 'campus-photos-published')
+        .order('is_primary', { ascending: false })
+        .order('display_order', { ascending: true }),
+    ]);
+
+    const firstError =
+      campusRes.error ||
+      categoriesRes.error ||
+      facultiesRes.error ||
+      departmentsRes.error ||
+      locationsRes.error;
+
+    if (firstError) {
+      return {
+        configured: true,
+        campus: null,
+        settings: null,
+        categories: [],
+        faculties: [],
+        departments: [],
+        locations: [],
+        error: firstError.message,
+      };
+    }
+
+    const categories = categoriesRes.data ?? [];
+    const faculties = facultiesRes.data ?? [];
+    const departments = departmentsRes.data ?? [];
+    const rawLocations = locationsRes.data ?? [];
+    const photos = photosRes.data ?? [];
+
+    const categoryMap = new Map(categories.map((c) => [c.id, c]));
+    const facultyMap = new Map(faculties.map((f) => [f.id, f]));
+    const deptMap = new Map(departments.map((d) => [d.id, d]));
+    const locNameMap = new Map(rawLocations.map((l) => [l.id, l.name]));
+
+    const primaryPhotoByLocation = new Map<string, PhotoRow>();
+    for (const photo of photos) {
+      if (!primaryPhotoByLocation.has(photo.location_id) || photo.is_primary) {
+        primaryPhotoByLocation.set(photo.location_id, photo);
+      }
+    }
+
+    const locations: PublicLocationRecord[] = rawLocations.map((loc) => {
+      const cat = categoryMap.get(loc.category_id);
+      const fac = loc.faculty_id ? facultyMap.get(loc.faculty_id) : undefined;
+      const dept = loc.department_id ? deptMap.get(loc.department_id) : undefined;
+      const photo = primaryPhotoByLocation.get(loc.id);
+
+      return {
+        ...loc,
+        category_name: cat?.name ?? 'Campus Facility',
+        category_slug: cat?.slug ?? 'other-facilities',
+        faculty_name: fac?.name ?? null,
+        department_name: dept?.name ?? null,
+        parent_location_name: loc.parent_location_id
+          ? (locNameMap.get(loc.parent_location_id) ?? null)
+          : null,
+        primary_photo_url: photo
+          ? resolvePublishedPhotoUrl(photo.storage_bucket, photo.storage_path)
+          : null,
+        primary_photo_alt: photo?.alt_text ?? null,
+      };
+    });
+
+    return {
+      configured: true,
+      campus: campusRes.data ?? null,
+      settings: settingsRes.data ?? null,
+      categories,
+      faculties,
+      departments,
+      locations,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      campus: null,
+      settings: null,
+      categories: [],
+      faculties: [],
+      departments: [],
+      locations: [],
+      error: err instanceof Error ? err.message : 'Failed to load campus data.',
+    };
+  }
+}
+
+export async function fetchPublicLocationBySlug(
+  slug: string,
+): Promise<PublicLocationDetailBundle> {
+  const supabase = getSupabaseClient();
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      configured: false,
+      location: null,
+      entrances: [],
+      photos: [],
+      subLocations: [],
+      error: null,
+    };
+  }
+
+  const directory = await fetchPublicDirectory();
+  if (directory.error) {
+    return {
+      configured: true,
+      location: null,
+      entrances: [],
+      photos: [],
+      subLocations: [],
+      error: directory.error,
+    };
+  }
+
+  const target = directory.locations.find((l) => l.slug === slug) ?? null;
+  if (!target) {
+    return {
+      configured: true,
+      location: null,
+      entrances: [],
+      photos: [],
+      subLocations: [],
+      error: null,
+    };
+  }
+
+  const [entrancesRes, photosRes] = await Promise.all([
+    supabase
+      .from('location_entrances')
+      .select('*')
+      .eq('location_id', target.id)
+      .eq('access_type', 'public')
+      .eq('verification_status', 'verified')
+      .order('entrance_name', { ascending: true }),
+    supabase
+      .from('location_photos')
+      .select('*')
+      .eq('location_id', target.id)
+      .eq('publication_status', 'published')
+      .eq('storage_bucket', 'campus-photos-published')
+      .order('is_primary', { ascending: false })
+      .order('display_order', { ascending: true }),
+  ]);
+
+  const photos = (photosRes.data ?? [])
+    .map((photo) => {
+      const publicUrl = resolvePublishedPhotoUrl(
+        photo.storage_bucket,
+        photo.storage_path,
+      );
+      return publicUrl ? { ...photo, publicUrl } : null;
+    })
+    .filter((item): item is PhotoRow & { publicUrl: string } => item !== null);
+
+  const subLocations = directory.locations.filter(
+    (item) => item.parent_location_id === target.id,
+  );
+
+  return {
+    configured: true,
+    location: target,
+    entrances: entrancesRes.data ?? [],
+    photos,
+    subLocations,
+    error: null,
+  };
+}
