@@ -1,9 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Layers, MapPin } from 'lucide-react';
-import { LeafletMapCanvas, type MapMarkerItem } from './LeafletMapCanvas';
+import { Crosshair, Layers, MapPin } from 'lucide-react';
+import {
+  LeafletMapCanvas,
+  type MapMarkerItem,
+  type MapPolylineItem,
+  type MapUserLocation,
+} from './LeafletMapCanvas';
 
 export type MapProviderMode =
   | 'leaflet_osm'
+  | 'campus_only'
   | 'google_roadmap'
   | 'google_satellite'
   | 'google_hybrid';
@@ -12,11 +18,16 @@ interface CampusMapProviderCanvasProps {
   verifiedCenter: { lat: number; lng: number } | null;
   defaultZoom?: number;
   markers: MapMarkerItem[];
+  polylines?: MapPolylineItem[];
+  userLocation?: MapUserLocation | null;
   onSelectMarker?: (id: string) => void;
   interactiveClickCoordinate?: boolean;
   onMapClickCoordinate?: (lat: number, lng: number) => void;
   draftPin?: { lat: number; lng: number } | null;
+  fitCoords?: Array<{ latitude: number; longitude: number }> | null;
   enabledProviders?: string[];
+  defaultProviderMode?: MapProviderMode;
+  onCenterOnUser?: () => void;
   heightClassName?: string;
 }
 
@@ -46,6 +57,28 @@ interface GoogleMapsGlobal {
       addListener: (event: string, cb: () => void) => void;
       setMap: (map: unknown) => void;
     };
+    Polyline: new (opts: {
+      path: Array<{ lat: number; lng: number }>;
+      geodesic?: boolean;
+      strokeColor?: string;
+      strokeOpacity?: number;
+      strokeWeight?: number;
+      map: unknown;
+    }) => {
+      setMap: (map: unknown) => void;
+    };
+    Circle: new (opts: {
+      center: { lat: number; lng: number };
+      radius: number;
+      strokeColor?: string;
+      strokeOpacity?: number;
+      strokeWeight?: number;
+      fillColor?: string;
+      fillOpacity?: number;
+      map: unknown;
+    }) => {
+      setMap: (map: unknown) => void;
+    };
   };
 }
 
@@ -66,7 +99,8 @@ function loadOfficialGoogleMapsScript(apiKey: string): Promise<boolean> {
     script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&v=weekly`;
     script.async = true;
     script.defer = true;
-    script.onload = () => resolve(Boolean((window as unknown as { google?: GoogleMapsGlobal }).google?.maps?.Map));
+    script.onload = () =>
+      resolve(Boolean((window as unknown as { google?: GoogleMapsGlobal }).google?.maps?.Map));
     script.onerror = () => resolve(false);
     document.head.appendChild(script);
   });
@@ -78,43 +112,58 @@ export function CampusMapProviderCanvas({
   verifiedCenter,
   defaultZoom = 15,
   markers,
+  polylines = [],
+  userLocation = null,
   onSelectMarker,
   interactiveClickCoordinate = false,
   onMapClickCoordinate,
   draftPin = null,
+  fitCoords = null,
   enabledProviders = ['leaflet_osm'],
+  defaultProviderMode = 'leaflet_osm',
+  onCenterOnUser,
   heightClassName = 'h-[420px] sm:h-[500px]',
 }: CampusMapProviderCanvasProps) {
   const googleApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ?? '';
   const hasGoogleKey = Boolean(googleApiKey);
 
-  const [providerMode, setProviderMode] = useState<MapProviderMode>('leaflet_osm');
+  const [providerMode, setProviderMode] = useState<MapProviderMode>(defaultProviderMode);
   const [googleLoaded, setGoogleLoaded] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
+  const [recenterKey, setRecenterKey] = useState(0);
   const googleContainerRef = useRef<HTMLDivElement | null>(null);
 
   const effectiveCenter = verifiedCenter
     ? verifiedCenter
-    : draftPin
-      ? draftPin
-      : markers.length > 0
-        ? { lat: markers[0].latitude, lng: markers[0].longitude }
-        : FALLBACK_REGION_CENTER;
+    : userLocation
+      ? { lat: userLocation.latitude, lng: userLocation.longitude }
+      : draftPin
+        ? draftPin
+        : markers.length > 0
+          ? { lat: markers[0].latitude, lng: markers[0].longitude }
+          : FALLBACK_REGION_CENTER;
 
-  const effectiveZoom = verifiedCenter || markers.length > 0 || draftPin ? defaultZoom : 13;
+  const effectiveZoom =
+    verifiedCenter || markers.length > 0 || draftPin || userLocation ? defaultZoom : 13;
+
+  const isGoogleMode =
+    providerMode === 'google_roadmap' ||
+    providerMode === 'google_satellite' ||
+    providerMode === 'google_hybrid';
 
   const showGoogleOptions =
-    hasGoogleKey ||
-    enabledProviders.some((p) => p.startsWith('google_'));
+    hasGoogleKey || enabledProviders.some((p) => p.startsWith('google_'));
 
   useEffect(() => {
-    if (providerMode === 'leaflet_osm') {
+    if (!isGoogleMode) {
       setGoogleError(null);
       return;
     }
 
     if (!hasGoogleKey) {
-      setGoogleError('Google Maps API key is not configured. Showing OpenStreetMap instead.');
+      setGoogleError(
+        'Google Maps API key is not configured. Showing OpenStreetMap instead.',
+      );
       setProviderMode('leaflet_osm');
       return;
     }
@@ -134,10 +183,10 @@ export function CampusMapProviderCanvas({
     return () => {
       cancelled = true;
     };
-  }, [providerMode, googleApiKey, hasGoogleKey]);
+  }, [isGoogleMode, googleApiKey, hasGoogleKey]);
 
   useEffect(() => {
-    if (providerMode === 'leaflet_osm' || !googleLoaded || !googleContainerRef.current) {
+    if (!isGoogleMode || !googleLoaded || !googleContainerRef.current) {
       return;
     }
 
@@ -168,7 +217,23 @@ export function CampusMapProviderCanvas({
       });
     }
 
-    const createdMarkers = markers.map((item) => {
+    const cleanupHandles: Array<{ setMap: (m: unknown) => void }> = [];
+
+    for (const line of polylines) {
+      if (line.coords.length < 2) continue;
+      cleanupHandles.push(
+        new gmaps.Polyline({
+          path: line.coords.map((c) => ({ lat: c.latitude, lng: c.longitude })),
+          geodesic: true,
+          strokeColor: line.color ?? '#205A3E',
+          strokeOpacity: line.opacity ?? 0.9,
+          strokeWeight: line.weight ?? 5,
+          map,
+        }),
+      );
+    }
+
+    for (const item of markers) {
       const m = new gmaps.Marker({
         position: { lat: item.latitude, lng: item.longitude },
         map,
@@ -177,11 +242,11 @@ export function CampusMapProviderCanvas({
       if (onSelectMarker) {
         m.addListener('click', () => onSelectMarker(item.id));
       }
-      return m;
-    });
+      cleanupHandles.push(m);
+    }
 
     if (draftPin) {
-      createdMarkers.push(
+      cleanupHandles.push(
         new gmaps.Marker({
           position: draftPin,
           map,
@@ -190,17 +255,42 @@ export function CampusMapProviderCanvas({
       );
     }
 
+    if (userLocation) {
+      cleanupHandles.push(
+        new gmaps.Circle({
+          center: { lat: userLocation.latitude, lng: userLocation.longitude },
+          radius: Math.max(3, Math.min(userLocation.accuracyMeters, 150)),
+          strokeColor: '#39865F',
+          strokeOpacity: 0.7,
+          strokeWeight: 1.5,
+          fillColor: '#39865F',
+          fillOpacity: 0.14,
+          map,
+        }),
+      );
+      cleanupHandles.push(
+        new gmaps.Marker({
+          position: { lat: userLocation.latitude, lng: userLocation.longitude },
+          map,
+          title: `Your GPS position (±${Math.round(userLocation.accuracyMeters)} m)`,
+        }),
+      );
+    }
+
     return () => {
-      for (const m of createdMarkers) {
-        m.setMap(null);
+      for (const h of cleanupHandles) {
+        h.setMap(null);
       }
     };
   }, [
+    isGoogleMode,
     providerMode,
     googleLoaded,
     effectiveCenter,
     effectiveZoom,
     markers,
+    polylines,
+    userLocation,
     draftPin,
     interactiveClickCoordinate,
     onMapClickCoordinate,
@@ -210,22 +300,37 @@ export function CampusMapProviderCanvas({
   return (
     <div className="flex flex-col overflow-hidden rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white shadow-[var(--shadow-card)]">
       {/* Map Provider & Center Status Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE5DF] bg-white px-4 py-2.5">
-        <div className="flex items-center gap-2 text-xs text-[#43554D]">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#DCE5DF] bg-white px-3.5 py-2.5">
+        <div className="flex items-center gap-2 text-xs text-[#43554D] min-w-0">
           <MapPin className="h-4 w-4 text-[#ED2637] shrink-0" aria-hidden="true" />
           {verifiedCenter ? (
-            <span className="font-medium text-[#17231E]">
-              Toru-Orua Campus Basemap
+            <span className="font-medium text-[#17231E] truncate">
+              Toru-Orua Campus Map
             </span>
           ) : (
-            <span>
-              Regional Toru-Orua viewport (verified campus centre not yet set)
+            <span className="truncate">
+              Regional Toru-Orua viewport (campus center unverified)
             </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Layers className="h-3.5 w-3.5 text-[#39865F] mr-1" aria-hidden="true" />
+          {onCenterOnUser ? (
+            <button
+              type="button"
+              onClick={() => {
+                onCenterOnUser();
+                setRecenterKey((k) => k + 1);
+              }}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[#DCE5DF] bg-white px-2.5 py-1 text-xs font-medium text-[#205A3E] hover:bg-[#F3F7F4] cursor-pointer"
+              title="Center map on current GPS location"
+            >
+              <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>My GPS</span>
+            </button>
+          ) : null}
+
+          <Layers className="h-3.5 w-3.5 text-[#39865F] ml-1 mr-0.5" aria-hidden="true" />
           <button
             type="button"
             onClick={() => setProviderMode('leaflet_osm')}
@@ -236,6 +341,18 @@ export function CampusMapProviderCanvas({
             }`}
           >
             OpenStreetMap
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setProviderMode('campus_only')}
+            className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+              providerMode === 'campus_only'
+                ? 'bg-[#205A3E] text-white'
+                : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
+            }`}
+          >
+            Campus-Only
           </button>
 
           {showGoogleOptions ? (
@@ -302,16 +419,21 @@ export function CampusMapProviderCanvas({
         </div>
       ) : null}
 
-      {providerMode === 'leaflet_osm' ? (
+      {!isGoogleMode ? (
         <LeafletMapCanvas
           centerLat={effectiveCenter.lat}
           centerLng={effectiveCenter.lng}
           zoom={effectiveZoom}
+          campusOnlyMode={providerMode === 'campus_only'}
           markers={markers}
+          polylines={polylines}
+          userLocation={userLocation}
           onSelectMarker={onSelectMarker}
           interactiveClickCoordinate={interactiveClickCoordinate}
           onMapClickCoordinate={onMapClickCoordinate}
           draftPin={draftPin}
+          fitCoords={fitCoords}
+          recenterKey={recenterKey}
           heightClassName={heightClassName}
         />
       ) : (

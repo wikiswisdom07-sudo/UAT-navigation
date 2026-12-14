@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Menu, X } from 'lucide-react';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { BrandLogo } from '../ui/BrandLogo';
 import { Button } from '../ui/Button';
 import { Container } from '../ui/Container';
@@ -27,7 +28,7 @@ export function Header() {
   return (
     <header className="sticky top-0 z-40 border-b border-[#DCE5DF] bg-white">
       <Container>
-        <div className="flex h-16 items-center justify-between gap-8">
+        <div className="flex h-16 items-center justify-between gap-6">
           {/* Zone 1: Brand Wordmark */}
           <Link
             to="/"
@@ -53,8 +54,9 @@ export function Header() {
             ))}
           </nav>
 
-          {/* Zone 3: Single Primary Action */}
-          <div className="hidden md:flex items-center shrink-0">
+          {/* Zone 3: Install App (if eligible) + Primary Action */}
+          <div className="hidden md:flex items-center gap-2.5 shrink-0">
+            <PWAInstallButton compact />
             <Link
               to="/map"
               className="inline-flex min-h-[40px] items-center justify-center rounded-[var(--radius-control)] bg-[#205A3E] px-4 py-2 text-sm font-medium text-white whitespace-nowrap shrink-0 transition-colors duration-150 hover:bg-[#184730]"
@@ -94,7 +96,8 @@ export function Header() {
                   {link.label}
                 </Link>
               ))}
-              <div className="pt-3">
+              <div className="pt-3 flex flex-col gap-2">
+                <PWAInstallButton />
                 <Button
                   href="/map"
                   variant="primary"

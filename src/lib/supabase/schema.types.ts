@@ -21,6 +21,46 @@ export type DataCollectionMethod =
   | 'parent_building_inherited';
 export type PhotoType = 'exterior' | 'entrance' | 'interior' | 'landmark' | 'signage';
 export type PhotoStatus = 'draft' | 'published' | 'archived';
+export type SurveySessionStatus =
+  | 'draft'
+  | 'recording'
+  | 'paused'
+  | 'completed'
+  | 'awaiting_review'
+  | 'verified'
+  | 'archived';
+export type GpsQualityClass = 'preferred' | 'caution' | 'poor' | 'rejected';
+export type CheckpointType =
+  | 'building_entrance'
+  | 'facility_stop'
+  | 'road_junction'
+  | 'pedestrian_intersection'
+  | 'path_crossing'
+  | 'stairs'
+  | 'ramp'
+  | 'gate'
+  | 'bridge_crossing'
+  | 'accessibility_obstruction'
+  | 'temporary_closure'
+  | 'landmark';
+export type NavigationNodeType =
+  | 'building_entrance'
+  | 'junction'
+  | 'intersection'
+  | 'gate'
+  | 'landmark'
+  | 'crossing';
+export type PathSurfaceType =
+  | 'paved'
+  | 'interlock'
+  | 'concrete'
+  | 'unpaved_earth'
+  | 'gravel'
+  | 'covered_walkway'
+  | 'stairs'
+  | 'ramp'
+  | 'unknown';
+export type EdgeDirectionality = 'bidirectional' | 'forward_only';
 
 export interface Database {
   public: {
@@ -431,6 +471,11 @@ export interface Database {
           enabled_map_providers: string[];
           public_contact_email: string | null;
           landing_tagline: string | null;
+          gps_preferred_max_meters: number;
+          gps_caution_max_meters: number;
+          walking_speed_mps: number;
+          network_match_tolerance_meters: number;
+          arrival_radius_meters: number;
           updated_by: string | null;
           updated_at: string;
         };
@@ -443,6 +488,11 @@ export interface Database {
           enabled_map_providers?: string[];
           public_contact_email?: string | null;
           landing_tagline?: string | null;
+          gps_preferred_max_meters?: number;
+          gps_caution_max_meters?: number;
+          walking_speed_mps?: number;
+          network_match_tolerance_meters?: number;
+          arrival_radius_meters?: number;
           updated_by?: string | null;
           updated_at?: string;
         };
@@ -455,8 +505,442 @@ export interface Database {
           enabled_map_providers?: string[];
           public_contact_email?: string | null;
           landing_tagline?: string | null;
+          gps_preferred_max_meters?: number;
+          gps_caution_max_meters?: number;
+          walking_speed_mps?: number;
+          network_match_tolerance_meters?: number;
+          arrival_radius_meters?: number;
           updated_by?: string | null;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
+      survey_sessions: {
+        Row: {
+          id: string;
+          campus_id: string;
+          administrator_id: string;
+          survey_name: string;
+          starting_location_id: string | null;
+          session_status: SurveySessionStatus;
+          review_status: VerificationStatus;
+          started_at: string;
+          ended_at: string | null;
+          recorded_distance_meters: number;
+          point_count: number;
+          checkpoint_count: number;
+          gap_count: number;
+          quality_summary: Json;
+          notes: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          administrator_id: string;
+          survey_name: string;
+          starting_location_id?: string | null;
+          session_status?: SurveySessionStatus;
+          review_status?: VerificationStatus;
+          started_at?: string;
+          ended_at?: string | null;
+          recorded_distance_meters?: number;
+          point_count?: number;
+          checkpoint_count?: number;
+          gap_count?: number;
+          quality_summary?: Json;
+          notes?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          administrator_id?: string;
+          survey_name?: string;
+          starting_location_id?: string | null;
+          session_status?: SurveySessionStatus;
+          review_status?: VerificationStatus;
+          started_at?: string;
+          ended_at?: string | null;
+          recorded_distance_meters?: number;
+          point_count?: number;
+          checkpoint_count?: number;
+          gap_count?: number;
+          quality_summary?: Json;
+          notes?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      survey_track_points: {
+        Row: {
+          id: string;
+          session_id: string;
+          client_point_id: string;
+          sequence_number: number;
+          latitude: number;
+          longitude: number;
+          accuracy_meters: number;
+          altitude_meters: number | null;
+          speed_mps: number | null;
+          heading_degrees: number | null;
+          quality_class: GpsQualityClass;
+          is_excluded: boolean;
+          is_gap_marker: boolean;
+          flag_reason: string | null;
+          recorded_at: string;
+          created_at: string;
+        };
+        Insert: {
+          id?: string;
+          session_id: string;
+          client_point_id: string;
+          sequence_number: number;
+          latitude: number;
+          longitude: number;
+          accuracy_meters: number;
+          altitude_meters?: number | null;
+          speed_mps?: number | null;
+          heading_degrees?: number | null;
+          quality_class?: GpsQualityClass;
+          is_excluded?: boolean;
+          is_gap_marker?: boolean;
+          flag_reason?: string | null;
+          recorded_at: string;
+          created_at?: string;
+        };
+        Update: {
+          id?: string;
+          session_id?: string;
+          client_point_id?: string;
+          sequence_number?: number;
+          latitude?: number;
+          longitude?: number;
+          accuracy_meters?: number;
+          altitude_meters?: number | null;
+          speed_mps?: number | null;
+          heading_degrees?: number | null;
+          quality_class?: GpsQualityClass;
+          is_excluded?: boolean;
+          is_gap_marker?: boolean;
+          flag_reason?: string | null;
+          recorded_at?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      survey_checkpoints: {
+        Row: {
+          id: string;
+          session_id: string;
+          track_point_id: string | null;
+          location_id: string | null;
+          entrance_id: string | null;
+          checkpoint_type: CheckpointType;
+          label: string;
+          latitude: number;
+          longitude: number;
+          accuracy_meters: number | null;
+          notes: string | null;
+          photo_id: string | null;
+          captured_at: string;
+          verification_status: VerificationStatus;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          session_id: string;
+          track_point_id?: string | null;
+          location_id?: string | null;
+          entrance_id?: string | null;
+          checkpoint_type: CheckpointType;
+          label: string;
+          latitude: number;
+          longitude: number;
+          accuracy_meters?: number | null;
+          notes?: string | null;
+          photo_id?: string | null;
+          captured_at?: string;
+          verification_status?: VerificationStatus;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          session_id?: string;
+          track_point_id?: string | null;
+          location_id?: string | null;
+          entrance_id?: string | null;
+          checkpoint_type?: CheckpointType;
+          label?: string;
+          latitude?: number;
+          longitude?: number;
+          accuracy_meters?: number | null;
+          notes?: string | null;
+          photo_id?: string | null;
+          captured_at?: string;
+          verification_status?: VerificationStatus;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      survey_segments: {
+        Row: {
+          id: string;
+          session_id: string;
+          start_checkpoint_id: string | null;
+          end_checkpoint_id: string | null;
+          segment_name: string;
+          raw_geojson: Json;
+          processed_geojson: Json;
+          distance_meters: number;
+          quality_info: Json;
+          verification_status: VerificationStatus;
+          restrictions: string | null;
+          revision_number: number;
+          reviewed_by: string | null;
+          review_notes: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          session_id: string;
+          start_checkpoint_id?: string | null;
+          end_checkpoint_id?: string | null;
+          segment_name: string;
+          raw_geojson: Json;
+          processed_geojson: Json;
+          distance_meters?: number;
+          quality_info?: Json;
+          verification_status?: VerificationStatus;
+          restrictions?: string | null;
+          revision_number?: number;
+          reviewed_by?: string | null;
+          review_notes?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          session_id?: string;
+          start_checkpoint_id?: string | null;
+          end_checkpoint_id?: string | null;
+          segment_name?: string;
+          raw_geojson?: Json;
+          processed_geojson?: Json;
+          distance_meters?: number;
+          quality_info?: Json;
+          verification_status?: VerificationStatus;
+          restrictions?: string | null;
+          revision_number?: number;
+          reviewed_by?: string | null;
+          review_notes?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      navigation_nodes: {
+        Row: {
+          id: string;
+          campus_id: string;
+          location_id: string | null;
+          entrance_id: string | null;
+          node_type: NavigationNodeType;
+          name: string;
+          latitude: number;
+          longitude: number;
+          is_step_free: boolean;
+          verification_status: VerificationStatus;
+          publication_status: PublicationStatus;
+          source_checkpoint_id: string | null;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          location_id?: string | null;
+          entrance_id?: string | null;
+          node_type?: NavigationNodeType;
+          name: string;
+          latitude: number;
+          longitude: number;
+          is_step_free?: boolean;
+          verification_status?: VerificationStatus;
+          publication_status?: PublicationStatus;
+          source_checkpoint_id?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          location_id?: string | null;
+          entrance_id?: string | null;
+          node_type?: NavigationNodeType;
+          name?: string;
+          latitude?: number;
+          longitude?: number;
+          is_step_free?: boolean;
+          verification_status?: VerificationStatus;
+          publication_status?: PublicationStatus;
+          source_checkpoint_id?: string | null;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      navigation_edges: {
+        Row: {
+          id: string;
+          campus_id: string;
+          from_node_id: string;
+          to_node_id: string;
+          edge_name: string | null;
+          path_geojson: Json;
+          distance_meters: number;
+          estimated_cost_seconds: number;
+          directionality: EdgeDirectionality;
+          is_pedestrian_accessible: boolean;
+          is_step_free: boolean;
+          is_covered: boolean;
+          surface_type: PathSurfaceType;
+          is_closed: boolean;
+          verification_status: VerificationStatus;
+          publication_status: PublicationStatus;
+          source_segment_id: string | null;
+          revision_number: number;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          from_node_id: string;
+          to_node_id: string;
+          edge_name?: string | null;
+          path_geojson: Json;
+          distance_meters: number;
+          estimated_cost_seconds: number;
+          directionality?: EdgeDirectionality;
+          is_pedestrian_accessible?: boolean;
+          is_step_free?: boolean;
+          is_covered?: boolean;
+          surface_type?: PathSurfaceType;
+          is_closed?: boolean;
+          verification_status?: VerificationStatus;
+          publication_status?: PublicationStatus;
+          source_segment_id?: string | null;
+          revision_number?: number;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          from_node_id?: string;
+          to_node_id?: string;
+          edge_name?: string | null;
+          path_geojson?: Json;
+          distance_meters?: number;
+          estimated_cost_seconds?: number;
+          directionality?: EdgeDirectionality;
+          is_pedestrian_accessible?: boolean;
+          is_step_free?: boolean;
+          is_covered?: boolean;
+          surface_type?: PathSurfaceType;
+          is_closed?: boolean;
+          verification_status?: VerificationStatus;
+          publication_status?: PublicationStatus;
+          source_segment_id?: string | null;
+          revision_number?: number;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      route_closures: {
+        Row: {
+          id: string;
+          campus_id: string;
+          edge_id: string;
+          reason: string;
+          starts_at: string;
+          ends_at: string | null;
+          is_active: boolean;
+          created_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          edge_id: string;
+          reason: string;
+          starts_at?: string;
+          ends_at?: string | null;
+          is_active?: boolean;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          edge_id?: string;
+          reason?: string;
+          starts_at?: string;
+          ends_at?: string | null;
+          is_active?: boolean;
+          created_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      map_revisions: {
+        Row: {
+          id: string;
+          campus_id: string;
+          revision_label: string;
+          summary: string;
+          entity_scope: string;
+          snapshot_meta: Json;
+          published_by: string | null;
+          published_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          revision_label: string;
+          summary: string;
+          entity_scope?: string;
+          snapshot_meta?: Json;
+          published_by?: string | null;
+          published_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          revision_label?: string;
+          summary?: string;
+          entity_scope?: string;
+          snapshot_meta?: Json;
+          published_by?: string | null;
+          published_at?: string;
         };
         Relationships: [];
       };
@@ -471,6 +955,14 @@ export interface Database {
         Args: Record<string, never>;
         Returns: AdminRole | null;
       };
+      publish_campus_navigation_graph: {
+        Args: {
+          p_campus_id: string;
+          p_revision_label: string;
+          p_summary: string;
+        };
+        Returns: string;
+      };
     };
     Enums: {
       publication_status: PublicationStatus;
@@ -480,6 +972,12 @@ export interface Database {
       data_collection_method: DataCollectionMethod;
       photo_type: PhotoType;
       photo_status: PhotoStatus;
+      survey_session_status: SurveySessionStatus;
+      gps_quality_class: GpsQualityClass;
+      checkpoint_type: CheckpointType;
+      navigation_node_type: NavigationNodeType;
+      path_surface_type: PathSurfaceType;
+      edge_directionality: EdgeDirectionality;
     };
   };
 }

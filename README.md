@@ -3,7 +3,7 @@
 **Your Campus. Your Direction.**  
 *Explore UAT. Find Your Way.*
 
-UAT Navigate is a web-based campus navigation platform for the **University of Africa, Toru-Orua (UAT)**, Bayelsa State, Nigeria.
+UAT Navigate is a web-based Geographic Information System (GIS) campus navigation platform for the **University of Africa, Toru-Orua (UAT)**, Bayelsa State, Nigeria.
 
 > **Affiliation Notice:** UAT Navigate is an independent campus navigation prototype developed for the University of Africa, Toru-Orua community. It is not presented as an officially endorsed university service unless institutional approval is obtained.
 
@@ -13,7 +13,7 @@ UAT Navigate is a web-based campus navigation platform for the **University of A
 
 - **Primary Green:** `#39865F`
 - **Deep Green:** `#205A3E`
-- **Accent Red (Map markers & active highlights):** `#ED2637`
+- **Accent Red (Map markers, live GPS survey tracks & alerts):** `#ED2637`
 - **Soft Background:** `#F3F7F4`
 - **White:** `#FFFFFF`
 - **Primary Text:** `#17231E`
@@ -21,7 +21,17 @@ UAT Navigate is a web-based campus navigation platform for the **University of A
 
 ---
 
-## 2. Environment Configuration
+## 2. Core Capabilities (Phases 1–3)
+
+- **Public Campus Wayfinding (`/`, `/map`, `/explore`, `/location/:slug`)**: Interactive campus map with search across buildings, faculties, departments, categories, and alternative names; multi-entrance routing; accessibility filters (`Step-free only`, `Prefer covered paths`); live GPS turn-by-turn pedestrian navigation; optional Web Speech voice guidance; and arrival guidance.
+- **Basemap Layer Flexibility**: Default OpenStreetMap (Leaflet), optional official Google Maps (`Roadmap`, `Satellite`, `Hybrid`) when `VITE_GOOGLE_MAPS_API_KEY` is configured, plus an offline-resilient **Campus-Only** vector overlay mode.
+- **Progressive Web App (PWA)**: Installable on Android, iOS, and desktop with offline shell caching, safe asset caching, and in-app install/offline indicators.
+- **Mobile-First GPS Field Mapping (`/admin-nav/field-mapping`)**: Live walkway survey recorder with accuracy classification, stationary multi-sample weighted building capture, digital compass integration, Wake Lock support, offline local recovery buffering, and idempotent batch syncing.
+- **Survey Review & Navigation Graph (`/admin-nav/field-mapping/review/:id`, `/admin-nav/routes`)**: Side-by-side raw vs processed track comparison, outlier exclusion, endpoint trimming, node/edge editing, temporary closure management, and atomic verified graph publication (`publish_campus_navigation_graph`).
+
+---
+
+## 3. Environment Configuration
 
 Copy `.env.example` to `.env.local` (for local development) and configure the same variables in Vercel:
 
@@ -32,68 +42,59 @@ VITE_SUPABASE_PUBLISHABLE_KEY="YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY"
 VITE_GOOGLE_MAPS_API_KEY=""
 ```
 
-### Google Maps API Security & Quota Notes (Optional Layer)
-- OpenStreetMap via Leaflet is enabled by default and requires **no API key or billing account**.
-- If you enable `VITE_GOOGLE_MAPS_API_KEY`, restrict the key in Google Cloud Console by **HTTP Referrers** (your Vercel domain + `http://localhost:3000/*`), restrict API scope to **Maps JavaScript API**, and configure daily quota caps and billing alerts. Never commit keys to git or store them in `supabase/migrations/`.
+See [docs/MAP_PROVIDER_SETUP.md](./docs/MAP_PROVIDER_SETUP.md) for Google Maps API key restrictions and quota safeguards.
 
 ---
 
-## 3. Supabase Database, PostGIS & Admin Setup
+## 4. Supabase Database, PostGIS & Admin Setup
 
-1. Create a Supabase project and run all SQL migrations in order via the Supabase SQL Editor or CLI:
-   - `supabase/migrations/0001_enable_extensions_and_enums.sql`
-   - `supabase/migrations/0002_core_tables.sql`
-   - `supabase/migrations/0003_security_functions_rls_and_audit.sql`
-   - `supabase/migrations/0004_storage_buckets_and_policies.sql`
-2. **Disable public self-registration** in Supabase Auth (`Authentication -> Providers -> Email -> Allow new users to sign up: OFF`) so only invited administrators exist.
-3. Create your first Super Administrator user in **Supabase Auth -> Users -> Add user**.
-4. Grant that user `super_admin` permissions by running in the Supabase SQL Editor (using their Auth User UUID):
+Run all SQL migrations in exact order inside the Supabase SQL Editor or CLI:
 
-```sql
-INSERT INTO public.admin_memberships (user_id, email, full_name, role, is_active)
-VALUES (
-  'REPLACE_WITH_AUTH_USER_UUID',
-  'admin@example.edu.ng',
-  'Campus Super Administrator',
-  'super_admin',
-  true
-);
-```
+1. `supabase/migrations/0001_enable_extensions_and_enums.sql`
+2. `supabase/migrations/0002_core_tables.sql`
+3. `supabase/migrations/0003_security_functions_rls_and_audit.sql`
+4. `supabase/migrations/0004_storage_buckets_and_policies.sql`
+5. `supabase/migrations/0005_phase3_geospatial_enums_and_tables.sql`
+6. `supabase/migrations/0006_phase3_functions_rls_and_audit.sql`
 
-5. Optionally run `supabase/tests/rls_verification_tests.sql` inside a rolled-back transaction in the SQL Editor to confirm Row Level Security blocks unauthorized writes.
-6. Sign in at `/admin-nav/login`, open **Settings** (`/admin-nav/settings`) to enroll TOTP Two-Factor Authentication and record the field-verified Toru-Orua campus center coordinates.
+Additional setup:
+- Disable public self-registration in Supabase Auth (`Allow new users to sign up: OFF`).
+- Create your first `super_admin` user in Supabase Auth and insert their row in `public.admin_memberships`.
+- Run `supabase/tests/rls_verification_tests.sql` inside a rolled-back transaction to verify Row Level Security isolation.
+- Sign in at `/admin-nav/login`, enroll TOTP MFA in `/admin-nav/settings`, and configure verified Toru-Orua campus center coordinates and GPS/navigation thresholds.
 
 ---
 
-## 4. How to Replace Placeholder Images with Genuine UAT Photographs
+## 5. Replacing Placeholder Media with Genuine UAT Photographs
 
-UAT Navigate keeps two image paths strictly clean and free of fabricated photos:
-
-### A. Static Public Landing Page Showcase Photos (`public/media/` + `src/config/campusMedia.ts`)
-Used for the landing page hero and campus highlights:
-1. Prepare mobile-optimized `.webp` or `.jpg` photos (recommended `1200×750 px` to `1600×1066 px`, `< 180–250 KB`, EXIF stripped).
-2. Save them inside `public/media/` using the suggested names in `src/config/campusMedia.ts` (for example `public/media/uat-campus-overview.webp`, `public/media/uat-main-gate.webp`, `public/media/uat-senate-building.webp`).
-3. Open `src/config/campusMedia.ts`, replace `src: null` with `src: '/media/your-file.webp'`, and update `sourceNote` with the date/source of the photo.
-4. Only set `UNIVERSITY_CREST_CONFIG.authorized = true` and `src: '/media/uat-crest.png'` if formal institutional permission to use the UAT crest is obtained.
-
-### B. Database-Backed Building Photographs via Admin Portal (`/admin-nav/media`)
-Used on `/map`, `/explore`, and `/location/:slug` pages:
-1. Sign in to `/admin-nav`, create or select a campus building in **Locations**, and open **Photographs** (`/admin-nav/media`) or the **Building Photographs** panel inside `/admin-nav/locations/:id`.
-2. Choose a JPEG, PNG, or WebP file (or capture directly from a mobile device camera). The browser automatically validates file magic bytes, resizes large photos, strips EXIF camera/GPS metadata, and uploads to the private `campus-photos-draft` Supabase Storage bucket.
-3. Click **Set Primary** and **Publish** (requires `reviewer` or `super_admin` role) to promote the photo to `campus-photos-published` so it appears on public location pages.
+- **Public Landing Page Showcase (`public/media/` + `src/config/campusMedia.ts`)**: Store optimized `.webp`/`.jpg` photos in `public/media/` and set `src` + `sourceNote` in `src/config/campusMedia.ts`. Only enable `UNIVERSITY_CREST_CONFIG.authorized = true` if institutional permission is granted.
+- **Database-Backed Building Photographs (`/admin-nav/media` or Field Survey Capture)**: Photos are validated by file magic bytes, resized, stripped of EXIF metadata, uploaded to `campus-photos-draft`, and published to `campus-photos-published` by a `reviewer` or `super_admin`.
 
 ---
 
-## 5. Local Development & Verification
+## 6. Local Development, Testing & Verification
 
 ```bash
 npm install
-npm run dev
+npm run dev      # Starts Vite dev server on port 3000
+npm test         # Runs Vitest unit, routing, GPS quality, security, and UI component tests
+npm run lint     # Strict TypeScript type-check (tsc --noEmit)
+npm run build    # Builds production bundle and PWA service worker into dist/
 ```
 
-Type-check and build:
+---
 
-```bash
-npm run lint
-npm run build
-```
+## 7. Documentation Index
+
+- [docs/GIS_DATA_COLLECTION.md](./docs/GIS_DATA_COLLECTION.md)
+- [docs/FIELD_MAPPING_GUIDE.md](./docs/FIELD_MAPPING_GUIDE.md)
+- [docs/GPS_ACCURACY.md](./docs/GPS_ACCURACY.md)
+- [docs/COMPASS_IMPLEMENTATION.md](./docs/COMPASS_IMPLEMENTATION.md)
+- [docs/NAVIGATION_GRAPH.md](./docs/NAVIGATION_GRAPH.md)
+- [docs/ROUTING_ALGORITHM.md](./docs/ROUTING_ALGORITHM.md)
+- [docs/MAP_PROVIDER_SETUP.md](./docs/MAP_PROVIDER_SETUP.md)
+- [docs/DATABASE_SCHEMA.md](./docs/DATABASE_SCHEMA.md)
+- [docs/SECURITY_MODEL.md](./docs/SECURITY_MODEL.md)
+- [docs/FIELD_TESTING.md](./docs/FIELD_TESTING.md)
+- [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md)
+- [docs/KNOWN_LIMITATIONS.md](./docs/KNOWN_LIMITATIONS.md)

@@ -2,6 +2,7 @@ import { BrowserRouter, Link, Route, Routes } from 'react-router-dom';
 import { RequireAdminAuth } from './components/admin/RequireAdminAuth';
 import { Footer } from './components/layout/Footer';
 import { Header } from './components/layout/Header';
+import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { Container } from './components/ui/Container';
 import { AdminAuthProvider } from './context/AdminAuthContext';
 import { AdminActivityPage } from './pages/admin/AdminActivityPage';
@@ -9,14 +10,18 @@ import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminDepartmentsPage } from './pages/admin/AdminDepartmentsPage';
 import { AdminFacultiesPage } from './pages/admin/AdminFacultiesPage';
+import { AdminFieldMappingHubPage } from './pages/admin/AdminFieldMappingHubPage';
+import { AdminFieldSurveyHistoryPage } from './pages/admin/AdminFieldSurveyHistoryPage';
+import { AdminFieldSurveyRecorderPage } from './pages/admin/AdminFieldSurveyRecorderPage';
 import { AdminLocationFormPage } from './pages/admin/AdminLocationFormPage';
 import { AdminLocationsPage } from './pages/admin/AdminLocationsPage';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
 import { AdminMapEditorPage } from './pages/admin/AdminMapEditorPage';
 import { AdminMediaPage } from './pages/admin/AdminMediaPage';
-import { AdminPhaseThreePlaceholderPage } from './pages/admin/AdminPhaseThreePlaceholderPage';
 import { AdminReviewPage } from './pages/admin/AdminReviewPage';
+import { AdminRoutesGraphPage } from './pages/admin/AdminRoutesGraphPage';
 import { AdminSettingsPage } from './pages/admin/AdminSettingsPage';
+import { AdminSurveyReviewPage } from './pages/admin/AdminSurveyReviewPage';
 import { AboutPage } from './pages/public/AboutPage';
 import { ExploreDirectoryPage } from './pages/public/ExploreDirectoryPage';
 import { HelpPage } from './pages/public/HelpPage';
@@ -61,6 +66,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <AdminAuthProvider>
+        <OfflineIndicator />
         <Routes>
           {/* Public Campus Navigation Routes */}
           <Route path="/" element={<HomePage />} />
@@ -143,7 +149,39 @@ export default function App() {
             path="/admin-nav/field-mapping"
             element={
               <RequireAdminAuth>
-                <AdminPhaseThreePlaceholderPage mode="field-mapping" />
+                <AdminFieldMappingHubPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/field-mapping/new"
+            element={
+              <RequireAdminAuth>
+                <AdminFieldSurveyRecorderPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/field-mapping/session/:id"
+            element={
+              <RequireAdminAuth>
+                <AdminFieldSurveyRecorderPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/field-mapping/history"
+            element={
+              <RequireAdminAuth>
+                <AdminFieldSurveyHistoryPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/field-mapping/review/:id"
+            element={
+              <RequireAdminAuth>
+                <AdminSurveyReviewPage />
               </RequireAdminAuth>
             }
           />
@@ -151,7 +189,15 @@ export default function App() {
             path="/admin-nav/routes"
             element={
               <RequireAdminAuth>
-                <AdminPhaseThreePlaceholderPage mode="routes" />
+                <AdminRoutesGraphPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/routes/:id"
+            element={
+              <RequireAdminAuth>
+                <AdminRoutesGraphPage />
               </RequireAdminAuth>
             }
           />

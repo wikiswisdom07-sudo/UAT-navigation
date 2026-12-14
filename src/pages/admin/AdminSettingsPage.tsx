@@ -41,6 +41,11 @@ export function AdminSettingsPage() {
   const [publicContactEmail, setPublicContactEmail] = useState('');
   const [defaultZoom, setDefaultZoom] = useState('16');
   const [enabledProviders, setEnabledProviders] = useState<string[]>(['leaflet_osm']);
+  const [gpsPreferredMax, setGpsPreferredMax] = useState('10');
+  const [gpsCautionMax, setGpsCautionMax] = useState('25');
+  const [walkingSpeedMps, setWalkingSpeedMps] = useState('1.35');
+  const [networkToleranceMeters, setNetworkToleranceMeters] = useState('35');
+  const [arrivalRadiusMeters, setArrivalRadiusMeters] = useState('18');
 
   const [memberships, setMemberships] = useState<AdminMembershipRow[]>([]);
 
@@ -75,6 +80,11 @@ export function AdminSettingsPage() {
         setPublicContactEmail(data.settings.public_contact_email ?? '');
         setDefaultZoom(String(data.settings.default_zoom));
         setEnabledProviders(data.settings.enabled_map_providers);
+        setGpsPreferredMax(String(data.settings.gps_preferred_max_meters));
+        setGpsCautionMax(String(data.settings.gps_caution_max_meters));
+        setWalkingSpeedMps(String(data.settings.walking_speed_mps));
+        setNetworkToleranceMeters(String(data.settings.network_match_tolerance_meters));
+        setArrivalRadiusMeters(String(data.settings.arrival_radius_meters));
       }
       setMemberships(data.memberships);
 
@@ -123,6 +133,22 @@ export function AdminSettingsPage() {
       return;
     }
 
+    const prefNum = Number(gpsPreferredMax);
+    const cautNum = Number(gpsCautionMax);
+    const speedNum = Number(walkingSpeedMps);
+    const tolNum = Number(networkToleranceMeters);
+    const arrNum = Number(arrivalRadiusMeters);
+
+    if (
+      !Number.isFinite(prefNum) ||
+      !Number.isFinite(cautNum) ||
+      prefNum < 3 ||
+      cautNum <= prefNum
+    ) {
+      setError('GPS caution threshold must exceed preferred accuracy threshold.');
+      return;
+    }
+
     setSaving(true);
     try {
       await updateCampusAndSettingsAdmin({
@@ -137,6 +163,11 @@ export function AdminSettingsPage() {
         publicContactEmail: publicContactEmail.trim() || null,
         defaultZoom: zoomNum,
         enabledMapProviders: enabledProviders,
+        gpsPreferredMaxMeters: prefNum,
+        gpsCautionMaxMeters: cautNum,
+        walkingSpeedMps: Number.isFinite(speedNum) && speedNum >= 0.5 ? speedNum : 1.35,
+        networkMatchToleranceMeters: Number.isFinite(tolNum) && tolNum >= 10 ? tolNum : 35,
+        arrivalRadiusMeters: Number.isFinite(arrNum) && arrNum >= 5 ? arrNum : 18,
         actorUserId: user.id,
       });
       setNotice('Campus metadata and application settings updated.');
@@ -407,6 +438,89 @@ export function AdminSettingsPage() {
                       <span>{opt.label}</span>
                     </label>
                   ))}
+                </div>
+              </div>
+
+              <div className="sm:col-span-2 border-t border-[#DCE5DF] pt-4">
+                <p className="text-xs font-semibold text-[#17231E]">
+                  GPS Quality &amp; Pedestrian Navigation Thresholds
+                </p>
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#43554D]">
+                      Preferred GPS (m)
+                    </label>
+                    <input
+                      type="number"
+                      min={3}
+                      max={30}
+                      step="1"
+                      disabled={!isSuperAdmin}
+                      value={gpsPreferredMax}
+                      onChange={(e) => setGpsPreferredMax(e.target.value)}
+                      className="mt-1 min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs disabled:bg-[#F3F7F4]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#43554D]">
+                      Caution Max (m)
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={80}
+                      step="1"
+                      disabled={!isSuperAdmin}
+                      value={gpsCautionMax}
+                      onChange={(e) => setGpsCautionMax(e.target.value)}
+                      className="mt-1 min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs disabled:bg-[#F3F7F4]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#43554D]">
+                      Walk Speed (m/s)
+                    </label>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={2.5}
+                      step="0.05"
+                      disabled={!isSuperAdmin}
+                      value={walkingSpeedMps}
+                      onChange={(e) => setWalkingSpeedMps(e.target.value)}
+                      className="mt-1 min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs disabled:bg-[#F3F7F4]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#43554D]">
+                      Network Snap (m)
+                    </label>
+                    <input
+                      type="number"
+                      min={10}
+                      max={100}
+                      step="1"
+                      disabled={!isSuperAdmin}
+                      value={networkToleranceMeters}
+                      onChange={(e) => setNetworkToleranceMeters(e.target.value)}
+                      className="mt-1 min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs disabled:bg-[#F3F7F4]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#43554D]">
+                      Arrival Radius (m)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={50}
+                      step="1"
+                      disabled={!isSuperAdmin}
+                      value={arrivalRadiusMeters}
+                      onChange={(e) => setArrivalRadiusMeters(e.target.value)}
+                      className="mt-1 min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs disabled:bg-[#F3F7F4]"
+                    />
+                  </div>
                 </div>
               </div>
             </div>

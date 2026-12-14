@@ -33,6 +33,8 @@ const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
   { label: 'Dashboard', to: '/admin-nav', icon: Layers, end: true },
   { label: 'Locations', to: '/admin-nav/locations', icon: MapPin },
   { label: 'Map Editor', to: '/admin-nav/map-editor', icon: Map },
+  { label: 'Field Mapping', to: '/admin-nav/field-mapping', icon: Compass },
+  { label: 'Pedestrian Routes', to: '/admin-nav/routes', icon: Route },
   { label: 'Review Queue', to: '/admin-nav/review', icon: CheckSquare },
   { label: 'Photographs', to: '/admin-nav/media', icon: ImageIcon },
   { label: 'Faculties', to: '/admin-nav/faculties', icon: Building2 },
@@ -40,13 +42,6 @@ const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
   { label: 'Categories', to: '/admin-nav/categories', icon: FolderTree },
   { label: 'Activity Log', to: '/admin-nav/activity', icon: Activity },
   { label: 'Settings', to: '/admin-nav/settings', icon: Settings },
-  {
-    label: 'Field Mapping',
-    to: '/admin-nav/field-mapping',
-    icon: Compass,
-    phaseThreeBadge: true,
-  },
-  { label: 'Routes', to: '/admin-nav/routes', icon: Route, phaseThreeBadge: true },
 ];
 
 function formatRoleLabel(role: string): string {
@@ -120,9 +115,6 @@ export function AdminLayout({
               <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
               <span className="truncate">{item.label}</span>
             </span>
-            {item.phaseThreeBadge ? (
-              <span className="text-[10px] font-medium opacity-75 shrink-0">P3</span>
-            ) : null}
           </NavLink>
         );
       })}

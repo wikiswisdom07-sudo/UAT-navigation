@@ -561,6 +561,11 @@ export async function updateCampusAndSettingsAdmin(params: {
   publicContactEmail: string | null;
   defaultZoom: number;
   enabledMapProviders: string[];
+  gpsPreferredMaxMeters?: number;
+  gpsCautionMaxMeters?: number;
+  walkingSpeedMps?: number;
+  networkMatchToleranceMeters?: number;
+  arrivalRadiusMeters?: number;
   actorUserId: string;
 }): Promise<void> {
   const supabase = requireClient();
@@ -586,6 +591,21 @@ export async function updateCampusAndSettingsAdmin(params: {
         verified_map_center_lng: params.centerLng,
         default_zoom: params.defaultZoom,
         enabled_map_providers: params.enabledMapProviders,
+        ...(params.gpsPreferredMaxMeters !== undefined
+          ? { gps_preferred_max_meters: params.gpsPreferredMaxMeters }
+          : {}),
+        ...(params.gpsCautionMaxMeters !== undefined
+          ? { gps_caution_max_meters: params.gpsCautionMaxMeters }
+          : {}),
+        ...(params.walkingSpeedMps !== undefined
+          ? { walking_speed_mps: params.walkingSpeedMps }
+          : {}),
+        ...(params.networkMatchToleranceMeters !== undefined
+          ? { network_match_tolerance_meters: params.networkMatchToleranceMeters }
+          : {}),
+        ...(params.arrivalRadiusMeters !== undefined
+          ? { arrival_radius_meters: params.arrivalRadiusMeters }
+          : {}),
         updated_by: params.actorUserId,
       })
       .eq('id', 1),

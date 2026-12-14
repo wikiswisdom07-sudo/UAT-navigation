@@ -14,18 +14,29 @@ import {
   fetchAdminDashboardSnapshot,
   type AdminDashboardSnapshot,
 } from '../../lib/services/adminDataService';
+import { fetchPhase3DashboardCounts } from '../../lib/services/fieldSurveyService';
 
 export function AdminDashboardPage() {
   const [snapshot, setSnapshot] = useState<AdminDashboardSnapshot | null>(null);
+  const [phase3Counts, setPhase3Counts] = useState<{
+    surveySessions: number;
+    recordedSegments: number;
+    verifiedEdges: number;
+    publishedEdges: number;
+    navigationNodes: number;
+    pendingReviewSessions: number;
+    activeClosures: number;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    void fetchAdminDashboardSnapshot()
-      .then((data) => {
+    void Promise.all([fetchAdminDashboardSnapshot(), fetchPhase3DashboardCounts()])
+      .then(([data, p3]) => {
         if (!active) return;
         setSnapshot(data);
+        setPhase3Counts(p3);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -45,6 +56,10 @@ export function AdminDashboardPage() {
     { label: 'Active Faculties', value: snapshot?.activeFaculties ?? 0 },
     { label: 'Active Departments', value: snapshot?.activeDepartments ?? 0 },
     { label: 'Uploaded Photographs', value: snapshot?.uploadedPhotos ?? 0 },
+    { label: 'Field Surveys', value: phase3Counts?.surveySessions ?? 0 },
+    { label: 'Published Walkways', value: phase3Counts?.publishedEdges ?? 0 },
+    { label: 'Graph Nodes', value: phase3Counts?.navigationNodes ?? 0 },
+    { label: 'Pending Survey Reviews', value: phase3Counts?.pendingReviewSessions ?? 0 },
   ];
 
   const isDatabaseEmpty =
@@ -64,7 +79,7 @@ export function AdminDashboardPage() {
       ) : null}
 
       {/* Real Supabase Counts */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
         {statCards.map((card) => (
           <div
             key={card.label}
@@ -154,14 +169,22 @@ export function AdminDashboardPage() {
             <span className="text-sm font-semibold text-[#17231E]">Upload Photographs</span>
           </Link>
           <Link
-            to="/admin-nav/field-mapping"
-            className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-[#F3F7F4] p-4 hover:border-[#39865F]"
+            to="/admin-nav/field-mapping/new"
+            className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[#205A3E]/30 bg-[#E6EFE9] p-4 hover:border-[#205A3E]"
           >
             <span className="inline-flex items-center gap-3">
-              <Compass className="h-5 w-5 text-[#61736B]" aria-hidden="true" />
-              <span className="text-sm font-semibold text-[#43554D]">Field Mapping</span>
+              <Compass className="h-5 w-5 text-[#205A3E]" aria-hidden="true" />
+              <span className="text-sm font-semibold text-[#17231E]">Start GPS Survey</span>
             </span>
-            <span className="text-[11px] font-medium text-[#61736B]">Phase 3</span>
+          </Link>
+          <Link
+            to="/admin-nav/routes"
+            className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
+          >
+            <span className="inline-flex items-center gap-3">
+              <Map className="h-5 w-5 text-[#39865F]" aria-hidden="true" />
+              <span className="text-sm font-semibold text-[#17231E]">Pedestrian Graph</span>
+            </span>
           </Link>
         </div>
       </div>

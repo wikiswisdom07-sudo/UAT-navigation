@@ -1,3 +1,8 @@
+import {
+  mapRawEdgeRowToGraphEdge,
+  type GraphEdge,
+  type GraphNode,
+} from '../routing/dijkstraRouter';
 import { getSupabaseClient, isSupabaseConfigured } from '../supabase/client';
 import type { Database } from '../supabase/schema.types';
 
@@ -9,6 +14,7 @@ export type LocationRow = Database['public']['Tables']['campus_locations']['Row'
 export type EntranceRow = Database['public']['Tables']['location_entrances']['Row'];
 export type PhotoRow = Database['public']['Tables']['location_photos']['Row'];
 export type AppSettingsRow = Database['public']['Tables']['application_settings']['Row'];
+export type PublicRouteClosureRow = Database['public']['Tables']['route_closures']['Row'];
 
 export interface PublicLocationRecord extends LocationRow {
   category_name: string;
@@ -37,6 +43,16 @@ export interface PublicLocationDetailBundle {
   entrances: EntranceRow[];
   photos: Array<PhotoRow & { publicUrl: string }>;
   subLocations: PublicLocationRecord[];
+  error: string | null;
+}
+
+export interface PublicNavigationGraphBundle {
+  configured: boolean;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  entrances: EntranceRow[];
+  activeClosures: PublicRouteClosureRow[];
+  activeClosedEdgeIds: Set<string>;
   error: string | null;
 }
 
@@ -275,3 +291,103 @@ export async function fetchPublicLocationBySlug(
     error: null,
   };
 }
+
+export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGraphBundle> {
+  const supabase = getSupabaseClient();
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      configured: false,
+      nodes: [],
+      edges: [],
+      entrances: [],
+      activeClosures: [],
+      activeClosedEdgeIds: new Set(),
+      error: null,
+    };
+  }
+
+  try {
+    const [nodesRes, edgesRes, entrancesRes, closuresRes] = await Promise.all([
+      supabase
+        .from('navigation_nodes')
+        .select('*')
+        .eq('publication_status', 'published')
+        .eq('verification_status', 'verified'),
+      supabase
+        .from('navigation_edges')
+        .select('*')
+        .eq('publication_status', 'published')
+        .eq('verification_status', 'verified')
+        .eq('is_pedestrian_accessible', true)
+        .eq('is_closed', false),
+      supabase
+        .from('location_entrances')
+        .select('*')
+        .eq('access_type', 'public')
+        .eq('verification_status', 'verified'),
+      supabase
+        .from('route_closures')
+        .select('*')
+        .eq('is_active', true),
+    ]);
+
+    const firstError =
+      nodesRes.error || edgesRes.error || entrancesRes.error || closuresRes.error;
+    if (firstError) {
+      return {
+        configured: true,
+        nodes: [],
+        edges: [],
+        entrances: [],
+        activeClosures: [],
+        activeClosedEdgeIds: new Set(),
+        error: firstError.message,
+      };
+    }
+
+    const nodes: GraphNode[] = (nodesRes.data ?? []).map((n) => ({
+      id: n.id,
+      campusId: n.campus_id,
+      locationId: n.location_id,
+      entranceId: n.entrance_id,
+      nodeType: n.node_type,
+      name: n.name,
+      latitude: Number(n.latitude),
+      longitude: Number(n.longitude),
+      isStepFree: n.is_step_free,
+      verificationStatus: n.verification_status,
+      publicationStatus: n.publication_status,
+    }));
+
+    const edges: GraphEdge[] = (edgesRes.data ?? []).map((e) =>
+      mapRawEdgeRowToGraphEdge(e),
+    );
+
+    const activeClosures = closuresRes.data ?? [];
+    const activeClosedEdgeIds = new Set(activeClosures.map((c) => c.edge_id));
+
+    return {
+      configured: true,
+      nodes,
+      edges,
+      entrances: entrancesRes.data ?? [],
+      activeClosures,
+      activeClosedEdgeIds,
+      error: null,
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      nodes: [],
+      edges: [],
+      entrances: [],
+      activeClosures: [],
+      activeClosedEdgeIds: new Set(),
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Failed to load verified pedestrian network.',
+    };
+  }
+}
+
