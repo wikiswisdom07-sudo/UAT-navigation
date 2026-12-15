@@ -5,7 +5,7 @@
 
 UAT Navigate is a web-based Geographic Information System (GIS) campus navigation platform for the **University of Africa, Toru-Orua (UAT)**,Sagbama, Bayelsa State, Nigeria.
 
-> **Affiliation Notice:** UAT Navigate is an independent campus navigation prototype developed for the University of Africa, Toru-Orua community. It is not presented as an officially endorsed university service unless institutional approval is obtained.
+> **Affiliation Notice:** UAT Navigate is an independent campus navigation prototype developed for the University of Africa, Toru-Orua community and students. It is not presented as an officially endorsed university service unless institutional approval is obtained.
 
 ---
 
