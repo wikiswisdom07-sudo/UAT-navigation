@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Camera, CheckCircle2, DoorOpen, Plus, Star, Trash2, Upload } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, Camera, CheckCircle2, Compass, DoorOpen, Plus, Star, Trash2, Upload } from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
+import { PhotoPickerField } from '../../components/media/PhotoPickerField';
 import { Button } from '../../components/ui/Button';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
@@ -41,6 +42,7 @@ type PhotoRow = Database['public']['Tables']['location_photos']['Row'] & {
 
 export function AdminLocationFormPage() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const isEdit = Boolean(id);
   const navigate = useNavigate();
   const { user, membership } = useAdminAuth();
@@ -127,6 +129,22 @@ export function AdminLocationFormPage() {
         if (!isEdit) {
           if (ref.campuses[0]) setCampusId(ref.campuses[0].id);
           if (ref.categories[0]) setCategoryId(ref.categories[0].id);
+          const qFac = searchParams.get('facultyId');
+          const qDept = searchParams.get('departmentId');
+          if (qDept) {
+            const dept = ref.departments.find((d) => d.id === qDept);
+            if (dept) {
+              setDepartmentId(dept.id);
+              setFacultyId(dept.faculty_id);
+              setName(dept.name);
+            }
+          } else if (qFac) {
+            const fac = ref.faculties.find((f) => f.id === qFac);
+            if (fac) {
+              setFacultyId(fac.id);
+              setName(fac.name);
+            }
+          }
           setLoading(false);
           return;
         }
@@ -503,30 +521,63 @@ export function AdminLocationFormPage() {
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#17231E]">
-                  Latitude (WGS84, optional if indoor)
-                </label>
-                <input
-                  type="text"
-                  value={latInput}
-                  onChange={(e) => setLatInput(e.target.value)}
-                  placeholder="e.g. 5.10025"
-                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
-                />
-              </div>
+              <div className="sm:col-span-2 rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-semibold text-[#17231E]">
+                      Map Position
+                    </p>
+                    <p className="text-[11px] text-[#43554D]">
+                      {latInput && lngInput
+                        ? 'Coordinates captured. Use Guided Campus Mapping to capture or walk paths automatically.'
+                        : parentLocationId
+                          ? 'Located inside the selected parent building.'
+                          : 'No outdoor map point captured yet.'}
+                    </p>
+                  </div>
+                  {isEdit && id ? (
+                    <Link
+                      to={`/admin-nav/field-mapping/new?locationId=${id}`}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#184730]"
+                    >
+                      <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Capture Location Outdoors</span>
+                    </Link>
+                  ) : null}
+                </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#17231E]">
-                  Longitude (WGS84, optional if indoor)
-                </label>
-                <input
-                  type="text"
-                  value={lngInput}
-                  onChange={(e) => setLngInput(e.target.value)}
-                  placeholder="e.g. 6.06491"
-                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
-                />
+                <details>
+                  <summary className="cursor-pointer text-xs font-semibold text-[#205A3E]">
+                    Advanced Coordinates &amp; GIS Metadata (optional)
+                  </summary>
+                  <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-[#17231E]">
+                        Latitude (WGS84, optional if indoor)
+                      </label>
+                      <input
+                        type="text"
+                        value={latInput}
+                        onChange={(e) => setLatInput(e.target.value)}
+                        placeholder="e.g. 5.10025"
+                        className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-[#17231E]">
+                        Longitude (WGS84, optional if indoor)
+                      </label>
+                      <input
+                        type="text"
+                        value={lngInput}
+                        onChange={(e) => setLngInput(e.target.value)}
+                        placeholder="e.g. 6.06491"
+                        className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-sm"
+                      />
+                    </div>
+                  </div>
+                </details>
               </div>
 
               <div>
@@ -829,7 +880,10 @@ export function AdminLocationFormPage() {
               </div>
 
               {/* Photographs Section */}
-              <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-5">
+              <div
+                id="photos"
+                className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-5"
+              >
                 <div className="flex items-center gap-2">
                   <Camera className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
                   <h2 className="text-base font-bold text-[#17231E]">
@@ -915,22 +969,19 @@ export function AdminLocationFormPage() {
                   onSubmit={handleUploadPhoto}
                   className="border-t border-[#DCE5DF] pt-4 space-y-3"
                 >
-                  <p className="text-xs font-semibold text-[#17231E]">
-                    Upload Campus Photo (EXIF stripped automatically)
-                  </p>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    capture="environment"
-                    onChange={(e) => setPhotoFile(e.target.files?.[0] ?? null)}
-                    className="block w-full text-xs text-[#43554D]"
+                  <PhotoPickerField
+                    label="Add Place Photograph (EXIF metadata stripped automatically)"
+                    file={photoFile}
+                    onFileChange={setPhotoFile}
+                    disabled={uploadingPhoto}
+                    compact
                   />
                   <input
                     type="text"
                     required
                     value={photoAltText}
                     onChange={(e) => setPhotoAltText(e.target.value)}
-                    placeholder="Accessible alt text *"
+                    placeholder="Accessible description (e.g. Front view of building) *"
                     className="min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
                   />
                   <div className="grid grid-cols-2 gap-2">

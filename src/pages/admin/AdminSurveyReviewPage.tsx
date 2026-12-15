@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { CheckCircle2, Eye, GitCommit, Scissors } from 'lucide-react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Compass,
+  Edit3,
+  Eye,
+  GitCommit,
+  MapPin,
+  Scissors,
+} from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { CampusMapProviderCanvas } from '../../components/map/CampusMapProviderCanvas';
 import type { MapMarkerItem, MapPolylineItem } from '../../components/map/LeafletMapCanvas';
@@ -13,20 +23,31 @@ import {
   buildProcessedGeometryFromPoints,
   type EvaluatedTrackPoint,
 } from '../../lib/geospatial/gpsQuality';
+import { prepareProposedSegmentsFromSession } from '../../lib/geospatial/guidedRouteBuilder';
+import {
+  fetchAllPhotosAdmin,
+  fetchAdminReferenceData,
+  publishCampusPhotoAdmin,
+  saveLocationAdmin,
+} from '../../lib/services/adminDataService';
 import {
   createOrUpdateSurveySegmentAdmin,
+  fetchNavigationGraphAdmin,
   fetchSurveySessionDetailAdmin,
+  publishCampusNavigationGraphAdmin,
   saveNavigationEdgeAdmin,
   saveNavigationNodeAdmin,
   toggleTrackPointExclusionAdmin,
   updateSurveySessionAdmin,
   type CheckpointRow,
+  type NavigationNodeRow,
   type SurveySegmentRow,
   type SurveySessionRow,
   type TrackPointRow,
 } from '../../lib/services/fieldSurveyService';
-import { fetchAdminReferenceData } from '../../lib/services/adminDataService';
-import type { EdgeDirectionality, PathSurfaceType } from '../../lib/supabase/schema.types';
+import type { Database, EdgeDirectionality, PathSurfaceType } from '../../lib/supabase/schema.types';
+
+type LocationRow = Database['public']['Tables']['campus_locations']['Row'];
 
 function toEvaluatedList(rows: TrackPointRow[]): EvaluatedTrackPoint[] {
   return rows.map((pt) => ({
@@ -58,14 +79,21 @@ export function AdminSurveyReviewPage() {
   const [points, setPoints] = useState<TrackPointRow[]>([]);
   const [checkpoints, setCheckpoints] = useState<CheckpointRow[]>([]);
   const [segments, setSegments] = useState<SurveySegmentRow[]>([]);
+  const [existingNodes, setExistingNodes] = useState<NavigationNodeRow[]>([]);
+  const [locations, setLocations] = useState<LocationRow[]>([]);
+  const [photoLocationIds, setPhotoLocationIds] = useState<Set<string>>(new Set());
   const [verifiedCenter, setVerifiedCenter] = useState<{ lat: number; lng: number } | null>(null);
 
-  const [showRawTrack, setShowRawTrack] = useState(true);
+  // Reviewer junction confirmation toggles (segmentIndex -> { useStart, useEnd })
+  const [confirmedJunctions, setConfirmedJunctions] = useState<
+    Record<number, { useStart?: boolean; useEnd?: boolean }>
+  >({});
+
+  const [showRawTrack, setShowRawTrack] = useState(false);
   const [showProcessedTrack, setShowProcessedTrack] = useState(true);
   const [trimStartCount, setTrimStartCount] = useState(0);
   const [trimEndCount, setTrimEndCount] = useState(0);
 
-  const [segmentName, setSegmentName] = useState('');
   const [directionality, setDirectionality] = useState<EdgeDirectionality>('bidirectional');
   const [surfaceType, setSurfaceType] = useState<PathSurfaceType>('paved');
   const [isStepFree, setIsStepFree] = useState(true);
@@ -74,6 +102,7 @@ export function AdminSurveyReviewPage() {
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [publishedSuccess, setPublishedSuccess] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -82,26 +111,33 @@ export function AdminSurveyReviewPage() {
     setLoading(true);
     setError(null);
     try {
-      const [data, refData] = await Promise.all([
+      const [data, refData, graphData, allPhotos] = await Promise.all([
         fetchSurveySessionDetailAdmin(sessionId),
         fetchAdminReferenceData(),
+        fetchNavigationGraphAdmin().catch(() => ({
+          nodes: [],
+          edges: [],
+          closures: [],
+          revisions: [],
+        })),
+        fetchAllPhotosAdmin().catch(() => []),
       ]);
       const campus = refData.campuses[0] ?? null;
       if (campus && campus.center_lat !== null && campus.center_lng !== null) {
         setVerifiedCenter({ lat: campus.center_lat, lng: campus.center_lng });
       }
+      setLocations(refData.locations);
+      setExistingNodes(graphData.nodes);
+      setPhotoLocationIds(new Set(allPhotos.map((p) => p.location_id)));
       setSession(data.session);
       setPoints(data.points);
       setCheckpoints(data.checkpoints);
       setSegments(data.segments);
-      if (data.segments[0]) {
-        setSegmentName(data.segments[0].segment_name);
-        setReviewNotes(data.segments[0].review_notes ?? '');
-      } else if (data.session) {
-        setSegmentName(data.session.survey_name);
+      if (data.segments[0]?.review_notes) {
+        setReviewNotes(data.segments[0].review_notes);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load survey details.');
+      setError(err instanceof Error ? err.message : 'Failed to load mapping walk details.');
     } finally {
       setLoading(false);
     }
@@ -118,7 +154,17 @@ export function AdminSurveyReviewPage() {
     return evalList.slice(startIdx, endIdx);
   }, [points, trimStartCount, trimEndCount]);
 
-  const geometryPreview = useMemo(
+  const guidedPreparation = useMemo(() => {
+    if (!session) return null;
+    return prepareProposedSegmentsFromSession({
+      surveyName: session.survey_name,
+      points: trimmedEvaluatedPoints,
+      checkpoints,
+      existingNodes,
+    });
+  }, [session, trimmedEvaluatedPoints, checkpoints, existingNodes]);
+
+  const fullTrackGeometry = useMemo(
     () => buildProcessedGeometryFromPoints(trimmedEvaluatedPoints, 1.5),
     [trimmedEvaluatedPoints],
   );
@@ -137,50 +183,59 @@ export function AdminSurveyReviewPage() {
     }
   };
 
-  const handleSaveProcessedSegment = async () => {
-    if (!session || !user) return;
-    if (geometryPreview.processedCoords.length < 2) {
-      setError('At least two non-excluded points are required to save a processed segment.');
-      return;
-    }
+  const handleSaveForLater = async () => {
+    if (!session || !guidedPreparation) return;
     setBusy(true);
     setError(null);
     setNotice(null);
-
     try {
-      const saved = await createOrUpdateSurveySegmentAdmin({
-        id: segments[0]?.id,
-        sessionId: session.id,
-        startCheckpointId: checkpoints[0]?.id ?? null,
-        endCheckpointId:
-          checkpoints.length > 1 ? checkpoints[checkpoints.length - 1].id : null,
-        segmentName: segmentName.trim() || session.survey_name,
-        rawCoords: geometryPreview.rawCoords,
-        processedCoords: geometryPreview.processedCoords,
-        distanceMeters: geometryPreview.distanceMeters,
-        qualityInfo: {
-          totalPoints: points.length,
-          excludedPoints: geometryPreview.excludedCount,
-          trimmedStart: trimStartCount,
-          trimmedEnd: trimEndCount,
-        },
-        verificationStatus: 'pending_review',
-        reviewedBy: user.id,
-        reviewNotes: reviewNotes || null,
+      for (const seg of guidedPreparation.segments) {
+        if (seg.processedCoords.length < 2) continue;
+        const matchingExisting = segments[seg.segmentIndex];
+        await createOrUpdateSurveySegmentAdmin({
+          id: matchingExisting?.id,
+          sessionId: session.id,
+          startCheckpointId: seg.startCheckpoint?.id ?? null,
+          endCheckpointId: seg.endCheckpoint?.id ?? null,
+          segmentName: seg.segmentName,
+          rawCoords: seg.rawCoords,
+          processedCoords: seg.processedCoords,
+          distanceMeters: seg.distanceMeters,
+          qualityInfo: {
+            segmentIndex: seg.segmentIndex,
+            totalPoints: seg.pointCount,
+            excludedPoints: seg.excludedPointCount,
+            gapCount: seg.gapCount,
+            issues: seg.issueMessages,
+          },
+          verificationStatus: 'pending_review',
+          reviewedBy: user?.id ?? null,
+          reviewNotes: reviewNotes || null,
+        });
+      }
+      await updateSurveySessionAdmin(session.id, {
+        session_status: 'awaiting_review',
+        review_status: 'pending_review',
       });
-      setSegments([saved]);
-      setNotice('Saved cleaned segment geometry for review.');
+      await loadDetail();
+      setNotice('Saved this mapping walk for later review.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save processed segment.');
+      setError(err instanceof Error ? err.message : 'Could not save changes.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handlePromoteToVerifiedGraph = async () => {
-    if (!session || !user || !canVerify) return;
-    if (geometryPreview.processedCoords.length < 2) {
-      setError('At least two processed coordinates are required before promoting to the graph.');
+  // Stage 6 & 7: Approve & Publish Campus Map in one clean action
+  const handleApproveAndPublish = async () => {
+    if (!session || !user || !canVerify || !guidedPreparation) return;
+    const validSegments = guidedPreparation.segments.filter(
+      (s) => s.processedCoords.length >= 2,
+    );
+    if (validSegments.length === 0) {
+      setError(
+        'This walk does not have enough clear GPS points to publish a walking path yet. Try recording the walk outdoors again.',
+      );
       return;
     }
 
@@ -189,96 +244,171 @@ export function AdminSurveyReviewPage() {
     setNotice(null);
 
     try {
-      const startCoord = geometryPreview.processedCoords[0];
-      const endCoord =
-        geometryPreview.processedCoords[geometryPreview.processedCoords.length - 1];
-      const startCp = checkpoints[0] ?? null;
-      const endCp =
-        checkpoints.length > 1 ? checkpoints[checkpoints.length - 1] : null;
+      // Cache saved nodes per checkpoint ID so consecutive legs share exact node IDs cleanly
+      const nodeByCheckpointId = new Map<string, NavigationNodeRow>();
 
-      const startNode = await saveNavigationNodeAdmin({
-        campusId: session.campus_id,
-        locationId: startCp?.location_id ?? session.starting_location_id ?? null,
-        entranceId: startCp?.entrance_id ?? null,
-        nodeType: startCp?.location_id ? 'building_entrance' : 'junction',
-        name: startCp?.label ?? `${segmentName || session.survey_name} Start`,
-        latitude: startCp ? Number(startCp.latitude) : startCoord.latitude,
-        longitude: startCp ? Number(startCp.longitude) : startCoord.longitude,
-        isStepFree,
-        verificationStatus: 'verified',
-        publicationStatus: 'draft',
-        sourceCheckpointId: startCp?.id ?? null,
-        actorId: user.id,
-      });
+      const resolveEndpointNode = async (
+        cp: CheckpointRow | null,
+        fallbackCoord: LatLngPoint,
+        fallbackLabel: string,
+        suggestedExistingNodeId: string | null,
+        useExistingSuggested: boolean,
+      ): Promise<NavigationNodeRow> => {
+        if (useExistingSuggested && suggestedExistingNodeId) {
+          const foundNode = existingNodes.find((n) => n.id === suggestedExistingNodeId);
+          if (foundNode) return foundNode;
+        }
+        if (cp && nodeByCheckpointId.has(cp.id)) {
+          return nodeByCheckpointId.get(cp.id)!;
+        }
+        const savedNode = await saveNavigationNodeAdmin({
+          campusId: session.campus_id,
+          locationId: cp?.location_id ?? null,
+          entranceId: cp?.entrance_id ?? null,
+          nodeType: cp?.location_id ? 'building_entrance' : 'junction',
+          name: cp?.label ?? fallbackLabel,
+          latitude: cp ? Number(cp.latitude) : fallbackCoord.latitude,
+          longitude: cp ? Number(cp.longitude) : fallbackCoord.longitude,
+          isStepFree,
+          verificationStatus: 'verified',
+          publicationStatus: 'draft',
+          sourceCheckpointId: cp?.id ?? null,
+          actorId: user.id,
+        });
+        if (cp) {
+          nodeByCheckpointId.set(cp.id, savedNode);
+        }
+        return savedNode;
+      };
 
-      const endNode = await saveNavigationNodeAdmin({
-        campusId: session.campus_id,
-        locationId: endCp?.location_id ?? null,
-        entranceId: endCp?.entrance_id ?? null,
-        nodeType: endCp?.location_id ? 'building_entrance' : 'junction',
-        name: endCp?.label ?? `${segmentName || session.survey_name} End`,
-        latitude: endCp ? Number(endCp.latitude) : endCoord.latitude,
-        longitude: endCp ? Number(endCp.longitude) : endCoord.longitude,
-        isStepFree,
-        verificationStatus: 'verified',
-        publicationStatus: 'draft',
-        sourceCheckpointId: endCp?.id ?? null,
-        actorId: user.id,
-      });
+      for (const seg of validSegments) {
+        const jConf = confirmedJunctions[seg.segmentIndex] ?? {};
+        const startNode = await resolveEndpointNode(
+          seg.startCheckpoint,
+          seg.processedCoords[0],
+          `${seg.segmentName} Start`,
+          seg.suggestedStartNodeId,
+          Boolean(jConf.useStart),
+        );
+        const endNode = await resolveEndpointNode(
+          seg.endCheckpoint,
+          seg.processedCoords[seg.processedCoords.length - 1],
+          `${seg.segmentName} End`,
+          seg.suggestedEndNodeId,
+          Boolean(jConf.useEnd),
+        );
 
-      // Snap endpoints directly to verified node positions so DB 25m endpoint check passes cleanly
-      const snappedPath: LatLngPoint[] = [
-        { latitude: Number(startNode.latitude), longitude: Number(startNode.longitude) },
-        ...geometryPreview.processedCoords.slice(1, -1),
-        { latitude: Number(endNode.latitude), longitude: Number(endNode.longitude) },
-      ];
-      const finalDist = calculatePolylineDistanceMeters(snappedPath);
+        const snappedPath: LatLngPoint[] = [
+          { latitude: Number(startNode.latitude), longitude: Number(startNode.longitude) },
+          ...seg.processedCoords.slice(1, -1),
+          { latitude: Number(endNode.latitude), longitude: Number(endNode.longitude) },
+        ];
+        const finalDist = calculatePolylineDistanceMeters(snappedPath);
 
-      const savedSegment = await createOrUpdateSurveySegmentAdmin({
-        id: segments[0]?.id,
-        sessionId: session.id,
-        startCheckpointId: startCp?.id ?? null,
-        endCheckpointId: endCp?.id ?? null,
-        segmentName: segmentName.trim() || session.survey_name,
-        rawCoords: geometryPreview.rawCoords,
-        processedCoords: snappedPath,
-        distanceMeters: finalDist,
-        verificationStatus: 'verified',
-        reviewedBy: user.id,
-        reviewNotes: reviewNotes || 'Verified and promoted to navigation graph.',
-      });
+        const existingSeg = segments[seg.segmentIndex];
+        const savedSegment = await createOrUpdateSurveySegmentAdmin({
+          id: existingSeg?.id,
+          sessionId: session.id,
+          startCheckpointId: seg.startCheckpoint?.id ?? null,
+          endCheckpointId: seg.endCheckpoint?.id ?? null,
+          segmentName: seg.segmentName,
+          rawCoords: seg.rawCoords,
+          processedCoords: snappedPath,
+          distanceMeters: finalDist,
+          verificationStatus: 'verified',
+          reviewedBy: user.id,
+          reviewNotes: reviewNotes || 'Verified and published from Guided Campus Mapping.',
+        });
 
-      await saveNavigationEdgeAdmin({
-        campusId: session.campus_id,
-        fromNodeId: startNode.id,
-        toNodeId: endNode.id,
-        edgeName: segmentName.trim() || session.survey_name,
-        pathCoords: snappedPath,
-        distanceMeters: finalDist,
-        directionality,
-        isPedestrianAccessible: true,
-        isStepFree,
-        isCovered,
-        surfaceType,
-        isClosed: false,
-        verificationStatus: 'verified',
-        publicationStatus: 'draft',
-        sourceSegmentId: savedSegment.id,
-        actorId: user.id,
-      });
+        await saveNavigationEdgeAdmin({
+          campusId: session.campus_id,
+          fromNodeId: startNode.id,
+          toNodeId: endNode.id,
+          edgeName: seg.segmentName,
+          pathCoords: snappedPath,
+          distanceMeters: finalDist,
+          directionality,
+          isPedestrianAccessible: true,
+          isStepFree,
+          isCovered,
+          surfaceType,
+          isClosed: false,
+          verificationStatus: 'verified',
+          publicationStatus: 'draft',
+          sourceSegmentId: savedSegment.id,
+          actorId: user.id,
+        });
+      }
+
+      // Publish any draft campus places captured during this walk + their draft photos
+      const touchedLocationIds = new Set<string>();
+      if (session.starting_location_id) touchedLocationIds.add(session.starting_location_id);
+      for (const cp of checkpoints) {
+        if (cp.location_id) touchedLocationIds.add(cp.location_id);
+      }
+
+      if (touchedLocationIds.size > 0) {
+        const allPhotos = await fetchAllPhotosAdmin().catch(() => []);
+        for (const locId of touchedLocationIds) {
+          const loc = locations.find((l) => l.id === locId);
+          if (loc && loc.publication_status !== 'published' && (loc.latitude !== null || loc.parent_location_id)) {
+            await saveLocationAdmin(
+              {
+                id: loc.id,
+                campus_id: loc.campus_id,
+                category_id: loc.category_id,
+                faculty_id: loc.faculty_id,
+                department_id: loc.department_id,
+                parent_location_id: loc.parent_location_id,
+                name: loc.name,
+                slug: loc.slug,
+                alt_names: loc.alt_names,
+                description: loc.description,
+                latitude: loc.latitude,
+                longitude: loc.longitude,
+                floor_info: loc.floor_info,
+                room_number: loc.room_number,
+                entrance_instructions: loc.entrance_instructions,
+                accessibility_notes: loc.accessibility_notes,
+                opening_hours: loc.opening_hours,
+                public_contact: loc.public_contact,
+                survey_accuracy_meters: loc.survey_accuracy_meters,
+                collection_method: loc.collection_method,
+                coordinate_provenance: loc.coordinate_provenance,
+                verification_status: 'verified',
+                verification_notes: 'Verified and published from Guided Campus Mapping.',
+                publication_status: 'published',
+              },
+              user.id,
+            );
+          }
+
+          const draftPhotosForLoc = allPhotos.filter(
+            (p) => p.location_id === locId && p.publication_status !== 'published',
+          );
+          for (const photo of draftPhotosForLoc) {
+            await publishCampusPhotoAdmin(photo);
+          }
+        }
+      }
 
       await updateSurveySessionAdmin(session.id, {
         session_status: 'verified',
         review_status: 'verified',
       });
 
+      await publishCampusNavigationGraphAdmin({
+        campusId: session.campus_id,
+        revisionLabel: `Walk Update · ${new Date().toISOString().slice(0, 10)}`,
+        summary: `Published ${validSegments.length} path section(s) from "${session.survey_name}".`,
+      });
+
+      setPublishedSuccess(true);
       await loadDetail();
-      setNotice(
-        'Verified pedestrian nodes and edge added to the campus graph (draft). Open Routes & Graph to publish to the public map.',
-      );
+      setNotice('Your campus map has been updated.');
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Failed to promote segment to navigation graph.',
+        err instanceof Error ? err.message : 'Failed to publish updates to the campus map.',
       );
     } finally {
       setBusy(false);
@@ -304,45 +434,48 @@ export function AdminSurveyReviewPage() {
 
   const polylines: MapPolylineItem[] = useMemo(() => {
     const list: MapPolylineItem[] = [];
-    if (showRawTrack && geometryPreview.rawCoords.length >= 2) {
+    if (showRawTrack && fullTrackGeometry.rawCoords.length >= 2) {
       list.push({
         id: 'raw-track',
-        coords: geometryPreview.rawCoords,
+        coords: fullTrackGeometry.rawCoords,
         color: '#61736B',
         dashed: true,
         weight: 3,
-        label: 'Raw GPS track (immutable record)',
+        label: 'Original GPS points',
       });
     }
-    if (showProcessedTrack && geometryPreview.processedCoords.length >= 2) {
-      list.push({
-        id: 'processed-track',
-        coords: geometryPreview.processedCoords,
-        color: '#205A3E',
-        weight: 5,
-        label: 'Cleaned pedestrian path',
+    if (showProcessedTrack && guidedPreparation) {
+      guidedPreparation.segments.forEach((seg, idx) => {
+        if (seg.processedCoords.length < 2) return;
+        list.push({
+          id: `prepared-seg-${idx}`,
+          coords: seg.processedCoords,
+          color: idx % 2 === 0 ? '#205A3E' : '#39865F',
+          weight: 5,
+          label: seg.segmentName,
+        });
       });
     }
     return list;
-  }, [showRawTrack, showProcessedTrack, geometryPreview]);
+  }, [showRawTrack, showProcessedTrack, fullTrackGeometry, guidedPreparation]);
 
   return (
     <AdminLayout
-      title={session ? `Review: ${session.survey_name}` : 'Survey Review'}
-      subtitle="Inspect raw GPS points against processed geometry, trim noise, and promote verified paths"
+      title={session ? `Review Walk: ${session.survey_name}` : 'Review Mapping Walk'}
+      subtitle="Check the places and walking paths you recorded, then publish them to the public map"
     >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <Link
-          to="/admin-nav/field-mapping/history"
+          to="/admin-nav/review"
           className="text-xs font-semibold text-[#205A3E] hover:underline"
         >
-          ← Back to Survey History
+          ← Back to Review &amp; Publish
         </Link>
         <Link
-          to="/admin-nav/routes"
+          to="/admin-nav/field-mapping/new"
           className="text-xs font-semibold text-[#205A3E] hover:underline"
         >
-          Open Navigation Graph →
+          Start Another Mapping Session →
         </Link>
       </div>
 
@@ -362,40 +495,77 @@ export function AdminSurveyReviewPage() {
         </div>
       ) : null}
 
-      {loading ? (
+      {publishedSuccess ? (
+        /* ================= STAGE 7: PUBLISH CONFIRMATION ================= */
+        <div className="rounded-[var(--radius-card)] border border-[#39865F]/40 bg-white p-8 text-center shadow-[var(--shadow-card)] space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[#E6EFE9] text-[#205A3E]">
+            <CheckCircle2 className="h-7 w-7" aria-hidden="true" />
+          </div>
+          <h2 className="text-2xl font-bold text-[#17231E]">
+            Your campus map has been updated.
+          </h2>
+          <p className="mx-auto max-w-lg text-sm text-[#43554D]">
+            The places and walking paths from this session are now live for students, staff, and campus visitors.
+          </p>
+          <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <Link
+              to="/map"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-control)] bg-[#205A3E] px-5 text-sm font-semibold text-white hover:bg-[#184730]"
+            >
+              View Public Map
+            </Link>
+            <Link
+              to="/admin-nav/field-mapping/new"
+              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-[#205A3E] bg-[#E6EFE9] px-5 text-sm font-semibold text-[#205A3E]"
+            >
+              <Compass className="h-4 w-4" aria-hidden="true" />
+              <span>Start Another Mapping Session</span>
+            </Link>
+            <Link
+              to="/admin-nav"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-5 text-sm font-semibold text-[#17231E]"
+            >
+              Return to Dashboard
+            </Link>
+          </div>
+        </div>
+      ) : loading ? (
         <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-8 text-sm text-[#61736B]">
-          Loading survey points and checkpoints...
+          Preparing your walk summary...
         </div>
       ) : !session ? (
         <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-8 text-sm text-[#61736B]">
-          Survey session not found.
+          Mapping session not found.
         </div>
       ) : (
+        /* ================= STAGE 6: SIMPLE REVIEW & VALIDATION ================= */
         <div className="space-y-6">
-          {/* Map Comparison + Editing Controls */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* Map Preview */}
             <div className="lg:col-span-7 space-y-3">
-              <div className="flex flex-wrap items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white px-4 py-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white px-4 py-2.5 text-xs">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-[#17231E]">
-                  <Eye className="h-3.5 w-3.5 text-[#39865F]" />
-                  <span>Overlay Layers:</span>
+                  <Eye className="h-3.5 w-3.5 text-[#39865F]" aria-hidden="true" />
+                  <span>Map Preview</span>
                 </span>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showRawTrack}
-                    onChange={(e) => setShowRawTrack(e.target.checked)}
-                  />
-                  <span>Raw GPS (dashed grey)</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showProcessedTrack}
-                    onChange={(e) => setShowProcessedTrack(e.target.checked)}
-                  />
-                  <span>Cleaned Path (solid green)</span>
-                </label>
+                <div className="flex flex-wrap gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showProcessedTrack}
+                      onChange={(e) => setShowProcessedTrack(e.target.checked)}
+                    />
+                    <span>Walked Path</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showRawTrack}
+                      onChange={(e) => setShowRawTrack(e.target.checked)}
+                    />
+                    <span>Raw GPS Points</span>
+                  </label>
+                </div>
               </div>
 
               <CampusMapProviderCanvas
@@ -404,46 +574,298 @@ export function AdminSurveyReviewPage() {
                 markers={markers}
                 polylines={polylines}
                 fitCoords={
-                  geometryPreview.rawCoords.length >= 2
-                    ? geometryPreview.rawCoords
-                    : null
+                  fullTrackGeometry.rawCoords.length >= 1
+                    ? fullTrackGeometry.rawCoords
+                    : checkpoints.map((c) => ({
+                        latitude: Number(c.latitude),
+                        longitude: Number(c.longitude),
+                      }))
                 }
                 heightClassName="h-[420px] sm:h-[500px]"
               />
             </div>
 
-            <div className="lg:col-span-5 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)] space-y-4">
-              <h2 className="text-base font-bold text-[#17231E]">
-                Segment Cleanup &amp; Graph Promotion
-              </h2>
+            {/* Right Review & Publish Checklist */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)] space-y-4">
+                <h2 className="text-base font-bold text-[#17231E]">Walk Summary</h2>
 
-              <div className="grid grid-cols-3 gap-2 text-center text-xs">
-                <div className="rounded bg-[#F3F7F4] p-2.5">
-                  <p className="text-[#61736B]">Cleaned Dist.</p>
-                  <p className="mt-0.5 text-base font-bold tabular-nums text-[#17231E]">
-                    {Math.round(geometryPreview.distanceMeters)} m
-                  </p>
+                <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                  <div className="rounded bg-[#F3F7F4] p-2.5">
+                    <p className="text-[#61736B]">Total Walk</p>
+                    <p className="mt-0.5 text-base font-bold tabular-nums text-[#17231E]">
+                      {Math.round(guidedPreparation?.totalDistanceMeters ?? 0)} m
+                    </p>
+                  </div>
+                  <div className="rounded bg-[#F3F7F4] p-2.5">
+                    <p className="text-[#61736B]">Places</p>
+                    <p className="mt-0.5 text-base font-bold tabular-nums text-[#17231E]">
+                      {checkpoints.length}
+                    </p>
+                  </div>
+                  <div className="rounded bg-[#F3F7F4] p-2.5">
+                    <p className="text-[#61736B]">Path Sections</p>
+                    <p className="mt-0.5 text-base font-bold tabular-nums text-[#17231E]">
+                      {guidedPreparation?.segments.length ?? 0}
+                    </p>
+                  </div>
                 </div>
-                <div className="rounded bg-[#F3F7F4] p-2.5">
-                  <p className="text-[#61736B]">Raw Pts</p>
-                  <p className="mt-0.5 text-base font-bold tabular-nums text-[#17231E]">
-                    {points.length}
-                  </p>
+
+                {/* Plain-English Issues Banner */}
+                {guidedPreparation && guidedPreparation.overallIssues.length > 0 ? (
+                  <div className="rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637] space-y-1">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <span>Please check before publishing:</span>
+                    </p>
+                    <ul className="list-disc pl-5 space-y-0.5">
+                      {guidedPreparation.overallIssues.map((msg, i) => (
+                        <li key={i}>{msg}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+
+                {/* Captured Places Checklist */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#61736B]">
+                    Places Captured ({checkpoints.length})
+                  </h3>
+                  {checkpoints.length === 0 ? (
+                    <p className="text-xs text-[#61736B]">
+                      No places were marked during this walk.
+                    </p>
+                  ) : (
+                    <ul className="space-y-2 text-xs">
+                      {checkpoints.map((cp) => {
+                        const hasPhoto =
+                          Boolean(cp.photo_id) ||
+                          (cp.location_id ? photoLocationIds.has(cp.location_id) : false);
+                        return (
+                          <li
+                            key={cp.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#DCE5DF] bg-[#F3F7F4] px-3 py-2"
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <MapPin className="h-3.5 w-3.5 text-[#205A3E] shrink-0" />
+                              <span className="font-semibold text-[#17231E] truncate">
+                                {cp.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              {cp.location_id ? (
+                                <>
+                                  {!hasPhoto ? (
+                                    <Link
+                                      to={`/admin-nav/locations/${cp.location_id}#photos`}
+                                      className="inline-flex items-center gap-1 text-[#205A3E] font-semibold hover:underline"
+                                    >
+                                      <Camera className="h-3 w-3" aria-hidden="true" />
+                                      <span>Add Photo</span>
+                                    </Link>
+                                  ) : (
+                                    <span className="text-[#39865F] font-medium">Photo ready</span>
+                                  )}
+                                  <Link
+                                    to={`/admin-nav/locations/${cp.location_id}`}
+                                    className="inline-flex items-center gap-1 text-[#43554D] hover:text-[#17231E]"
+                                  >
+                                    <Edit3 className="h-3 w-3" aria-hidden="true" />
+                                    <span>Edit Place</span>
+                                  </Link>
+                                </>
+                              ) : null}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
                 </div>
-                <div className="rounded bg-[#F3F7F4] p-2.5">
-                  <p className="text-[#61736B]">Simplified</p>
-                  <p className="mt-0.5 text-base font-bold tabular-nums text-[#17231E]">
-                    {geometryPreview.processedCoords.length}
-                  </p>
+
+                {/* Walking Path Sections */}
+                <div className="space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wide text-[#61736B]">
+                    Walking Path Sections
+                  </h3>
+                  {guidedPreparation?.segments.map((seg) => (
+                    <div
+                      key={seg.segmentIndex}
+                      className="rounded-md border border-[#DCE5DF] p-3 text-xs space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[#17231E]">{seg.segmentName}</span>
+                        <span className="tabular-nums font-medium text-[#205A3E]">
+                          {Math.round(seg.distanceMeters)} m
+                        </span>
+                      </div>
+
+                      {seg.issueMessages.map((msg, i) => (
+                        <p key={i} className="text-[#ED2637]">
+                          {msg}
+                        </p>
+                      ))}
+
+                      {seg.suggestedJunctionNote ? (
+                        <div className="rounded bg-[#E6EFE9] p-2 space-y-1.5 text-[#17231E]">
+                          <p className="font-medium">{seg.suggestedJunctionNote}</p>
+                          <div className="flex flex-wrap gap-3">
+                            {seg.suggestedStartNodeId ? (
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-[#205A3E]">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(
+                                    confirmedJunctions[seg.segmentIndex]?.useStart,
+                                  )}
+                                  onChange={(e) =>
+                                    setConfirmedJunctions((prev) => ({
+                                      ...prev,
+                                      [seg.segmentIndex]: {
+                                        ...prev[seg.segmentIndex],
+                                        useStart: e.target.checked,
+                                      },
+                                    }))
+                                  }
+                                />
+                                <span>Confirm Connection (Start)</span>
+                              </label>
+                            ) : null}
+                            {seg.suggestedEndNodeId ? (
+                              <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-[#205A3E]">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(
+                                    confirmedJunctions[seg.segmentIndex]?.useEnd,
+                                  )}
+                                  onChange={(e) =>
+                                    setConfirmedJunctions((prev) => ({
+                                      ...prev,
+                                      [seg.segmentIndex]: {
+                                        ...prev[seg.segmentIndex],
+                                        useEnd: e.target.checked,
+                                      },
+                                    }))
+                                  }
+                                />
+                                <span>Confirm Connection (End)</span>
+                              </label>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+
+                {/* Simple Path Options */}
+                <div className="grid grid-cols-2 gap-3 text-xs pt-1">
+                  <div>
+                    <label className="block font-semibold text-[#17231E]">Path Surface</label>
+                    <select
+                      value={surfaceType}
+                      onChange={(e) => setSurfaceType(e.target.value as PathSurfaceType)}
+                      className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
+                    >
+                      <option value="paved">Paved walkway</option>
+                      <option value="interlock">Interlock / tiles</option>
+                      <option value="concrete">Concrete</option>
+                      <option value="unpaved_earth">Unpaved path</option>
+                      <option value="gravel">Gravel footpath</option>
+                      <option value="covered_walkway">Covered corridor</option>
+                      <option value="stairs">Stairs</option>
+                      <option value="ramp">Accessible ramp</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-[#17231E]">Walk Direction</label>
+                    <select
+                      value={directionality}
+                      onChange={(e) => setDirectionality(e.target.value as EdgeDirectionality)}
+                      className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
+                    >
+                      <option value="bidirectional">Two-way path</option>
+                      <option value="forward_only">One-way forward</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-4 text-xs">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isStepFree}
+                      onChange={(e) => setIsStepFree(e.target.checked)}
+                    />
+                    <span>Step-free / wheelchair friendly</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={isCovered}
+                      onChange={(e) => setIsCovered(e.target.checked)}
+                    />
+                    <span>Shaded / covered walkway</span>
+                  </label>
+                </div>
+
+                {/* Primary Actions */}
+                <div className="space-y-2.5 pt-2 border-t border-[#DCE5DF]">
+                  {canVerify ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleApproveAndPublish()}
+                      className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-[#205A3E] px-4 text-sm font-semibold text-white hover:bg-[#184730] disabled:opacity-50 cursor-pointer"
+                    >
+                      <GitCommit className="h-4 w-4" aria-hidden="true" />
+                      <span>
+                        {busy ? 'Updating Campus Map...' : 'Approve & Publish Campus Map'}
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSaveForLater()}
+                      className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-[#205A3E] px-4 text-sm font-semibold text-white hover:bg-[#184730] disabled:opacity-50 cursor-pointer"
+                    >
+                      <span>{busy ? 'Submitting...' : 'Submit for Review'}</span>
+                    </button>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSaveForLater()}
+                      className="min-h-[42px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4] cursor-pointer"
+                    >
+                      Save for Later
+                    </button>
+                    <Link
+                      to="/admin-nav/field-mapping/new"
+                      className="inline-flex min-h-[42px] items-center justify-center rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4]"
+                    >
+                      Record Again
+                    </Link>
+                  </div>
                 </div>
               </div>
+            </div>
+          </div>
 
-              {/* Trim Start / End */}
-              <div className="grid grid-cols-2 gap-3">
+          {/* Expandable Advanced GPS Cleanup & Point Table */}
+          <details className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)]">
+            <summary className="cursor-pointer text-sm font-bold text-[#17231E]">
+              Inspect Individual GPS Points &amp; Trim Endpoints (Advanced)
+            </summary>
+
+            <div className="mt-4 space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="flex items-center gap-1 text-xs font-semibold text-[#17231E]">
                     <Scissors className="h-3.5 w-3.5 text-[#39865F]" />
-                    <span>Trim Start Pts</span>
+                    <span>Trim Start Points</span>
                   </label>
                   <input
                     type="number"
@@ -451,13 +873,13 @@ export function AdminSurveyReviewPage() {
                     max={Math.max(0, points.length - 3)}
                     value={trimStartCount}
                     onChange={(e) => setTrimStartCount(Math.max(0, Number(e.target.value) || 0))}
-                    className="mt-1 min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
+                    className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
                   />
                 </div>
                 <div>
                   <label className="flex items-center gap-1 text-xs font-semibold text-[#17231E]">
                     <Scissors className="h-3.5 w-3.5 text-[#39865F]" />
-                    <span>Trim End Pts</span>
+                    <span>Trim End Points</span>
                   </label>
                   <input
                     type="number"
@@ -465,177 +887,72 @@ export function AdminSurveyReviewPage() {
                     max={Math.max(0, points.length - 3)}
                     value={trimEndCount}
                     onChange={(e) => setTrimEndCount(Math.max(0, Number(e.target.value) || 0))}
-                    className="mt-1 min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
+                    className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
                   />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#17231E]">
-                  Walkway / Segment Name
-                </label>
-                <input
-                  type="text"
-                  value={segmentName}
-                  onChange={(e) => setSegmentName(e.target.value)}
-                  className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-[#17231E]">
-                    Directionality
-                  </label>
-                  <select
-                    value={directionality}
-                    onChange={(e) => setDirectionality(e.target.value as EdgeDirectionality)}
-                    className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
-                  >
-                    <option value="bidirectional">Two-way pedestrian</option>
-                    <option value="forward_only">One-way forward</option>
-                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#17231E]">
-                    Surface Type
+                    Reviewer Notes
                   </label>
-                  <select
-                    value={surfaceType}
-                    onChange={(e) => setSurfaceType(e.target.value as PathSurfaceType)}
-                    className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
-                  >
-                    <option value="paved">Paved walkway</option>
-                    <option value="interlock">Interlock / tiles</option>
-                    <option value="concrete">Concrete</option>
-                    <option value="unpaved_earth">Unpaved / laterite</option>
-                    <option value="gravel">Gravel footpath</option>
-                    <option value="covered_walkway">Covered corridor</option>
-                    <option value="stairs">Stairs / stepped</option>
-                    <option value="ramp">Accessible ramp</option>
-                    <option value="unknown">Unknown</option>
-                  </select>
+                  <input
+                    type="text"
+                    value={reviewNotes}
+                    onChange={(e) => setReviewNotes(e.target.value)}
+                    placeholder="Optional notes"
+                    className="mt-1 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
+                  />
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-4 text-xs">
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={isStepFree}
-                    onChange={(e) => setIsStepFree(e.target.checked)}
-                  />
-                  <span>Step-free / wheelchair accessible</span>
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={isCovered}
-                    onChange={(e) => setIsCovered(e.target.checked)}
-                  />
-                  <span>Shaded / covered path</span>
-                </label>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-[#17231E]">
-                  Review Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={reviewNotes}
-                  onChange={(e) => setReviewNotes(e.target.value)}
-                  className="mt-1 w-full rounded-[var(--radius-control)] border border-[#C3D2C8] p-2.5 text-xs"
-                />
-              </div>
-
-              <div className="flex flex-col gap-2.5 pt-1">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleSaveProcessedSegment()}
-                  className="min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-4 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4] cursor-pointer"
-                >
-                  Save Processed Segment Draft
-                </button>
-
-                {canVerify ? (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handlePromoteToVerifiedGraph()}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-4 text-xs font-semibold text-white hover:bg-[#184730] cursor-pointer"
-                  >
-                    <GitCommit className="h-4 w-4" aria-hidden="true" />
-                    <span>Verify &amp; Add to Campus Navigation Graph</span>
-                  </button>
-                ) : (
-                  <p className="text-xs text-[#61736B]">
-                    Reviewer or Super Administrator role required to promote verified paths to the navigation graph.
-                  </p>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Raw GPS Point Inspector Table */}
-          <section className="overflow-hidden rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white shadow-[var(--shadow-card)]">
-            <div className="border-b border-[#DCE5DF] px-5 py-3.5">
-              <h2 className="text-sm font-bold text-[#17231E]">
-                Recorded GPS Track Points ({points.length})
-              </h2>
-              <p className="text-xs text-[#61736B]">
-                Raw coordinates remain preserved; exclude noisy or drifted points before saving the processed walkway.
-              </p>
-            </div>
-            <div className="max-h-[340px] overflow-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 border-b border-[#DCE5DF] bg-[#F3F7F4] font-semibold text-[#43554D]">
-                  <tr>
-                    <th className="px-4 py-2.5">#</th>
-                    <th className="px-4 py-2.5">Coordinates</th>
-                    <th className="px-4 py-2.5">Accuracy</th>
-                    <th className="px-4 py-2.5">Quality / Flag</th>
-                    <th className="px-4 py-2.5 text-right">Include</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#DCE5DF]">
-                  {points.map((pt) => (
-                    <tr
-                      key={pt.id}
-                      className={pt.is_excluded ? 'bg-[#FDECEE]/45 text-[#61736B]' : ''}
-                    >
-                      <td className="px-4 py-2 tabular-nums">{pt.sequence_number}</td>
-                      <td className="px-4 py-2 font-mono">
-                        {Number(pt.latitude).toFixed(6)}, {Number(pt.longitude).toFixed(6)}
-                      </td>
-                      <td className="px-4 py-2 tabular-nums">
-                        ±{Math.round(Number(pt.accuracy_meters))} m
-                      </td>
-                      <td className="px-4 py-2">
-                        {pt.quality_class}
-                        {pt.flag_reason ? ` · ${pt.flag_reason}` : ''}
-                        {pt.is_gap_marker ? ' · GAP' : ''}
-                      </td>
-                      <td className="px-4 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePoint(pt)}
-                          className={`rounded px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
-                            pt.is_excluded
-                              ? 'border border-[#ED2637]/40 bg-white text-[#ED2637]'
-                              : 'border border-[#39865F]/40 bg-[#E6EFE9] text-[#205A3E]'
-                          }`}
-                        >
-                          {pt.is_excluded ? 'Excluded (Restore)' : 'Included (Exclude)'}
-                        </button>
-                      </td>
+              <div className="max-h-[320px] overflow-auto rounded-[var(--radius-control)] border border-[#DCE5DF]">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 border-b border-[#DCE5DF] bg-[#F3F7F4] font-semibold text-[#43554D]">
+                    <tr>
+                      <th className="px-4 py-2.5">#</th>
+                      <th className="px-4 py-2.5">Coordinates</th>
+                      <th className="px-4 py-2.5">Accuracy</th>
+                      <th className="px-4 py-2.5">Status</th>
+                      <th className="px-4 py-2.5 text-right">Action</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody className="divide-y divide-[#DCE5DF]">
+                    {points.map((pt) => (
+                      <tr
+                        key={pt.id}
+                        className={pt.is_excluded ? 'bg-[#FDECEE]/45 text-[#61736B]' : ''}
+                      >
+                        <td className="px-4 py-2 tabular-nums">{pt.sequence_number}</td>
+                        <td className="px-4 py-2 font-mono">
+                          {Number(pt.latitude).toFixed(6)}, {Number(pt.longitude).toFixed(6)}
+                        </td>
+                        <td className="px-4 py-2 tabular-nums">
+                          ±{Math.round(Number(pt.accuracy_meters))} m
+                        </td>
+                        <td className="px-4 py-2">
+                          {pt.quality_class}
+                          {pt.flag_reason ? ` · ${pt.flag_reason}` : ''}
+                          {pt.is_gap_marker ? ' · GAP' : ''}
+                        </td>
+                        <td className="px-4 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void handleTogglePoint(pt)}
+                            className={`rounded px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                              pt.is_excluded
+                                ? 'border border-[#ED2637]/40 bg-white text-[#ED2637]'
+                                : 'border border-[#39865F]/40 bg-[#E6EFE9] text-[#205A3E]'
+                            }`}
+                          >
+                            {pt.is_excluded ? 'Excluded (Restore)' : 'Included (Exclude)'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </section>
+          </details>
         </div>
       )}
     </AdminLayout>

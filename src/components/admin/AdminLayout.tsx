@@ -4,44 +4,92 @@ import {
   Activity,
   Building2,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Compass,
   ExternalLink,
   FolderTree,
   GraduationCap,
+  HelpCircle,
+  History,
+  Home,
   Image as ImageIcon,
-  Layers,
   LogOut,
   Map,
   MapPin,
   Menu,
   Route,
   Settings,
+  Wrench,
   X,
 } from 'lucide-react';
 import { BrandLogo } from '../../components/ui/BrandLogo';
 import { useAdminAuth } from '../../context/AdminAuthContext';
+import type { AdminRole } from '../../lib/supabase/schema.types';
 
 interface AdminNavItem {
   label: string;
   to: string;
   icon: typeof Map;
   end?: boolean;
-  phaseThreeBadge?: boolean;
+  tourTarget?: string;
+  roles?: AdminRole[];
 }
 
-const ADMIN_NAV_ITEMS: readonly AdminNavItem[] = [
-  { label: 'Dashboard', to: '/admin-nav', icon: Layers, end: true },
-  { label: 'Locations', to: '/admin-nav/locations', icon: MapPin },
-  { label: 'Map Editor', to: '/admin-nav/map-editor', icon: Map },
-  { label: 'Field Mapping', to: '/admin-nav/field-mapping', icon: Compass },
-  { label: 'Pedestrian Routes', to: '/admin-nav/routes', icon: Route },
-  { label: 'Review Queue', to: '/admin-nav/review', icon: CheckSquare },
-  { label: 'Photographs', to: '/admin-nav/media', icon: ImageIcon },
-  { label: 'Faculties', to: '/admin-nav/faculties', icon: Building2 },
-  { label: 'Departments', to: '/admin-nav/departments', icon: GraduationCap },
-  { label: 'Categories', to: '/admin-nav/categories', icon: FolderTree },
-  { label: 'Activity Log', to: '/admin-nav/activity', icon: Activity },
+const PRIMARY_NAV_ITEMS: readonly AdminNavItem[] = [
+  { label: 'Home', to: '/admin-nav', icon: Home, end: true },
+  {
+    label: 'Start Mapping',
+    to: '/admin-nav/field-mapping/new',
+    icon: Compass,
+    tourTarget: 'admin-start-mapping',
+  },
+  {
+    label: 'Places',
+    to: '/admin-nav/locations',
+    icon: MapPin,
+    tourTarget: 'admin-places-link',
+  },
+  {
+    label: 'Faculties',
+    to: '/admin-nav/faculties',
+    icon: Building2,
+    tourTarget: 'admin-faculties-link',
+  },
+  {
+    label: 'Departments',
+    to: '/admin-nav/departments',
+    icon: GraduationCap,
+  },
+  {
+    label: 'Photos & Website Images',
+    to: '/admin-nav/media',
+    icon: ImageIcon,
+    tourTarget: 'admin-media-link',
+  },
+  {
+    label: 'Review & Publish',
+    to: '/admin-nav/review',
+    icon: CheckSquare,
+    tourTarget: 'admin-review-link',
+  },
   { label: 'Settings', to: '/admin-nav/settings', icon: Settings },
+  { label: 'Help', to: '/admin-nav/help', icon: HelpCircle },
+];
+
+const ADVANCED_NAV_ITEMS: readonly AdminNavItem[] = [
+  { label: 'Field Mapping Hub', to: '/admin-nav/field-mapping', icon: Compass, end: true },
+  { label: 'Detailed Map Editor', to: '/admin-nav/map-editor', icon: Map },
+  { label: 'Pedestrian Routes & Graph', to: '/admin-nav/routes', icon: Route },
+  { label: 'Survey History', to: '/admin-nav/field-mapping/history', icon: History },
+  { label: 'Categories', to: '/admin-nav/categories', icon: FolderTree },
+  { label: 'Activity Logs', to: '/admin-nav/activity', icon: Activity },
+  {
+    label: 'Integration Diagnostics',
+    to: '/admin-nav/settings#diagnostics',
+    icon: Wrench,
+    roles: ['super_admin', 'reviewer', 'campus_mapper'],
+  },
 ];
 
 function formatRoleLabel(role: string): string {
@@ -71,7 +119,19 @@ export function AdminLayout({
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // Prevent search engines from indexing administrative pages and clear stray public hashes
+  const isCurrentlyInAdvanced = ADVANCED_NAV_ITEMS.some((item) => {
+    const basePath = item.to.split('#')[0];
+    return location.pathname === basePath;
+  });
+  const [advancedOpen, setAdvancedOpen] = useState(isCurrentlyInAdvanced);
+
+  useEffect(() => {
+    if (isCurrentlyInAdvanced) {
+      setAdvancedOpen(true);
+    }
+  }, [isCurrentlyInAdvanced]);
+
+  // Prevent search engines from indexing administrative pages and clear stray #places hashes
   useEffect(() => {
     let robotsMeta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
     if (!robotsMeta) {
@@ -81,7 +141,7 @@ export function AdminLayout({
     }
     robotsMeta.content = 'noindex, nofollow';
 
-    if (location.hash) {
+    if (location.hash === '#places') {
       window.history.replaceState(
         window.history.state,
         '',
@@ -101,18 +161,23 @@ export function AdminLayout({
     navigate({ pathname: '/admin-nav/login', hash: '' }, { replace: true });
   };
 
+  const visibleAdvancedItems = ADVANCED_NAV_ITEMS.filter(
+    (item) => !item.roles || !membership || item.roles.includes(membership.role),
+  );
+
   const renderNavLinks = (onItemClick?: () => void) => (
     <nav aria-label="Administrator navigation" className="space-y-1">
-      {ADMIN_NAV_ITEMS.map((item) => {
+      {PRIMARY_NAV_ITEMS.map((item) => {
         const Icon = item.icon;
         return (
           <NavLink
             key={item.to}
             to={item.to}
             end={item.end}
+            data-tour-target={item.tourTarget}
             onClick={onItemClick}
             className={({ isActive }) =>
-              `flex min-h-[42px] items-center justify-between gap-2 rounded-[var(--radius-control)] px-3 py-2 text-sm font-medium transition-colors duration-150 ${
+              `flex min-h-[44px] items-center justify-between gap-2 rounded-[var(--radius-control)] px-3 py-2 text-sm font-medium transition-colors duration-150 ${
                 isActive
                   ? 'bg-[#205A3E] text-white'
                   : 'text-[#43554D] hover:bg-[#F3F7F4] hover:text-[#17231E]'
@@ -126,11 +191,55 @@ export function AdminLayout({
           </NavLink>
         );
       })}
+
+      {/* Collapsible Advanced Tools Drawer */}
+      <div className="pt-3 mt-3 border-t border-[#DCE5DF]">
+        <button
+          type="button"
+          data-tour-target="admin-advanced-toggle"
+          aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen((prev) => !prev)}
+          className="flex min-h-[42px] w-full items-center justify-between rounded-[var(--radius-control)] px-3 py-2 text-xs font-semibold uppercase tracking-wide text-[#61736B] hover:bg-[#F3F7F4] hover:text-[#17231E] cursor-pointer"
+        >
+          <span>Advanced Tools</span>
+          {advancedOpen ? (
+            <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
+        </button>
+
+        {advancedOpen ? (
+          <div className="mt-1 space-y-1 pl-1">
+            {visibleAdvancedItems.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.end}
+                  onClick={onItemClick}
+                  className={({ isActive }) =>
+                    `flex min-h-[40px] items-center gap-2.5 rounded-[var(--radius-control)] px-3 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                      isActive && !item.to.includes('#')
+                        ? 'bg-[#E6EFE9] text-[#205A3E] font-semibold'
+                        : 'text-[#43554D] hover:bg-[#F3F7F4] hover:text-[#17231E]'
+                    }`
+                  }
+                >
+                  <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{item.label}</span>
+                </NavLink>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
     </nav>
   );
 
   return (
-    <div className="min-h-screen flex bg-[#F3F7F4] text-[#17231E]">
+    <div className="min-h-screen flex bg-[#F3F7F4] text-[#17231E] overflow-x-hidden">
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-[#DCE5DF] bg-white">
         <div className="flex h-16 items-center justify-between border-b border-[#DCE5DF] px-5">
@@ -143,10 +252,10 @@ export function AdminLayout({
 
         <div className="border-t border-[#DCE5DF] p-4 space-y-2">
           <Link
-            to="/"
+            to="/map"
             className="flex min-h-[40px] items-center justify-between rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 py-2 text-xs font-medium text-[#17231E] hover:bg-[#F3F7F4]"
           >
-            <span>Public Site</span>
+            <span>View Public Map</span>
             <ExternalLink className="h-3.5 w-3.5 text-[#39865F]" aria-hidden="true" />
           </Link>
         </div>
@@ -155,12 +264,12 @@ export function AdminLayout({
       {/* Main Content Wrapper */}
       <div className="flex-1 flex flex-col lg:pl-64 min-w-0">
         {/* Top Admin Header */}
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[#DCE5DF] bg-white px-4 sm:px-6">
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-[#DCE5DF] bg-white px-4 sm:px-6">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setDrawerOpen((prev) => !prev)}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-[var(--radius-control)] border border-[#DCE5DF] text-[#17231E] lg:hidden cursor-pointer"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[#DCE5DF] text-[#17231E] lg:hidden cursor-pointer"
               aria-label="Toggle admin menu"
               aria-expanded={drawerOpen}
             >
@@ -177,7 +286,7 @@ export function AdminLayout({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             {membership ? (
               <div className="hidden sm:block text-right">
                 <p className="text-xs font-semibold text-[#17231E]">
@@ -190,7 +299,7 @@ export function AdminLayout({
             <button
               type="button"
               onClick={() => void handleSignOut()}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white px-3 py-1.5 text-xs font-medium text-[#17231E] hover:border-[#ED2637] hover:text-[#ED2637] cursor-pointer"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white px-3 py-1.5 text-xs font-medium text-[#17231E] hover:border-[#ED2637] hover:text-[#ED2637] cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Sign Out</span>
@@ -204,18 +313,18 @@ export function AdminLayout({
             {renderNavLinks(() => setDrawerOpen(false))}
             <div className="mt-3 pt-3 border-t border-[#DCE5DF]">
               <Link
-                to="/"
+                to="/map"
                 onClick={() => setDrawerOpen(false)}
-                className="flex min-h-[42px] items-center justify-between rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 text-sm font-medium text-[#17231E]"
+                className="flex min-h-[44px] items-center justify-between rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 text-sm font-medium text-[#17231E]"
               >
-                <span>View Public Website</span>
+                <span>View Public Map</span>
                 <ExternalLink className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
               </Link>
             </div>
           </div>
         ) : null}
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 min-w-0">{children}</main>
       </div>
     </div>
   );

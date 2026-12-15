@@ -21,6 +21,14 @@ import {
   type SurveySessionRow,
 } from '../../lib/services/fieldSurveyService';
 
+function getFriendlySessionStatus(status: SurveySessionRow['session_status']): string {
+  if (status === 'recording') return 'In Progress';
+  if (status === 'paused') return 'Paused';
+  if (status === 'awaiting_review' || status === 'completed') return 'Needs Review';
+  if (status === 'verified') return 'Approved & Added to Map';
+  return 'Cancelled';
+}
+
 export function AdminFieldMappingHubPage() {
   const [sessions, setSessions] = useState<SurveySessionRow[]>([]);
   const [counts, setCounts] = useState<{
@@ -49,7 +57,7 @@ export function AdminFieldMappingHubPage() {
       })
       .catch((err: unknown) => {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'Failed to load field mapping workspace.');
+        setError(err instanceof Error ? err.message : 'Failed to load campus mapping workspace.');
         setLoading(false);
       });
 
@@ -67,8 +75,8 @@ export function AdminFieldMappingHubPage() {
 
   return (
     <AdminLayout
-      title="GPS Field Mapping & Campus Survey"
-      subtitle="Collect physical Toru-Orua coordinates, walkway tracks, building entrances, and field photos"
+      title="Guided Campus Mapping"
+      subtitle="Walk campus pathways outdoors, mark buildings along the way, and review your recorded paths"
     >
       {error ? (
         <div
@@ -79,7 +87,7 @@ export function AdminFieldMappingHubPage() {
         </div>
       ) : null}
 
-      {/* Unsynchronized Local Survey Recovery Banner */}
+      {/* Continue Your Mapping Session Banner */}
       {recovery ? (
         <div className="mb-6 rounded-[var(--radius-card)] border border-[#ED2637]/40 bg-[#FDECEE] p-5">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -87,12 +95,12 @@ export function AdminFieldMappingHubPage() {
               <AlertTriangle className="mt-0.5 h-5 w-5 text-[#ED2637] shrink-0" aria-hidden="true" />
               <div>
                 <h2 className="text-sm font-bold text-[#17231E]">
-                  Unfinished Local Survey Detected: {recovery.surveyName}
+                  Continue Your Mapping Session: {recovery.surveyName}
                 </h2>
                 <p className="mt-1 text-xs text-[#43554D]">
-                  {recovery.points.length} buffered points ({unsyncedCount} awaiting sync) ·{' '}
-                  {Math.round(recovery.recordedDistanceMeters)} m · Last updated{' '}
-                  {new Date(recovery.lastUpdatedIso).toLocaleString()}
+                  {Math.round(recovery.recordedDistanceMeters)} m walked · {recovery.points.length} GPS
+                  points saved on this device
+                  {unsyncedCount > 0 ? ` (${unsyncedCount} waiting to sync)` : ''}
                 </p>
                 {recovery.interruptionNote ? (
                   <p className="mt-1 text-xs font-medium text-[#ED2637]">
@@ -105,18 +113,18 @@ export function AdminFieldMappingHubPage() {
             <div className="flex flex-wrap gap-2 shrink-0">
               <Link
                 to={`/admin-nav/field-mapping/session/${recovery.sessionId}`}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#184730]"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#184730]"
               >
                 <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Resume &amp; Sync Survey</span>
+                <span>Continue Session</span>
               </Link>
               <button
                 type="button"
                 onClick={handleDiscardRecovery}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#ED2637]/40 bg-white px-3 py-2 text-xs font-semibold text-[#ED2637] hover:bg-[#FDECEE] cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#ED2637]/40 bg-white px-3 py-2 text-xs font-semibold text-[#ED2637] hover:bg-[#FDECEE] cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Discard Buffer</span>
+                <span>Discard Saved Walk</span>
               </button>
             </div>
           </div>
@@ -132,13 +140,13 @@ export function AdminFieldMappingHubPage() {
           <div className="flex items-center justify-between">
             <Compass className="h-6 w-6 text-white" aria-hidden="true" />
             <span className="text-xs font-semibold uppercase tracking-wide text-[#DCE5DF]">
-              Mobile Field Mode
+              Guided Mode
             </span>
           </div>
           <div className="mt-5">
-            <h2 className="text-lg font-bold">Start New Campus Survey</h2>
+            <h2 className="text-lg font-bold">Start Campus Mapping</h2>
             <p className="mt-1 text-xs text-[#E6EFE9] leading-relaxed">
-              Walk pedestrian paths with live GPS, stationary building capture, digital compass, and offline recovery.
+              Mark your starting building, walk along campus paths, add places as you arrive, and prepare walking routes automatically.
             </p>
           </div>
         </Link>
@@ -154,9 +162,9 @@ export function AdminFieldMappingHubPage() {
             </span>
           </div>
           <div className="mt-5">
-            <h2 className="text-base font-bold text-[#17231E]">Survey History &amp; Review</h2>
+            <h2 className="text-base font-bold text-[#17231E]">Mapping History &amp; Review</h2>
             <p className="mt-1 text-xs text-[#43554D] leading-relaxed">
-              Inspect recorded GPS tracks, exclude outlier points, trim endpoints, and approve pedestrian segments.
+              Open past mapping walks, check captured places and path lines, and publish updates to the campus map.
             </p>
           </div>
         </Link>
@@ -172,59 +180,59 @@ export function AdminFieldMappingHubPage() {
             </span>
           </div>
           <div className="mt-5">
-            <h2 className="text-base font-bold text-[#17231E]">Navigation Graph &amp; Closures</h2>
+            <h2 className="text-base font-bold text-[#17231E]">Pedestrian Routes &amp; Closures</h2>
             <p className="mt-1 text-xs text-[#43554D] leading-relaxed">
-              Connect junctions and building entrances, manage temporary closures, and publish verified campus routes.
+              Manage published campus paths, mark temporary path closures, and inspect connected junctions.
             </p>
           </div>
         </Link>
       </div>
 
-      {/* Phase 3 Network Summary */}
+      {/* Summary Counts */}
       <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
         <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4">
-          <p className="text-xs text-[#61736B]">Survey Sessions</p>
+          <p className="text-xs text-[#61736B]">Mapping Sessions</p>
           <p className="mt-1 text-2xl font-bold tabular-nums text-[#17231E]">
             {loading ? '—' : (counts?.surveySessions ?? 0)}
           </p>
         </div>
         <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4">
-          <p className="text-xs text-[#61736B]">Processed Segments</p>
+          <p className="text-xs text-[#61736B]">Prepared Path Sections</p>
           <p className="mt-1 text-2xl font-bold tabular-nums text-[#17231E]">
             {loading ? '—' : (counts?.recordedSegments ?? 0)}
           </p>
         </div>
         <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4">
-          <p className="text-xs text-[#61736B]">Graph Nodes</p>
+          <p className="text-xs text-[#61736B]">Published Paths</p>
           <p className="mt-1 text-2xl font-bold tabular-nums text-[#17231E]">
-            {loading ? '—' : (counts?.navigationNodes ?? 0)}
+            {loading ? '—' : (counts?.publishedEdges ?? 0)}
           </p>
         </div>
         <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4">
-          <p className="text-xs text-[#61736B]">Active Route Closures</p>
+          <p className="text-xs text-[#61736B]">Temporary Closures</p>
           <p className="mt-1 text-2xl font-bold tabular-nums text-[#ED2637]">
             {loading ? '—' : (counts?.activeClosures ?? 0)}
           </p>
         </div>
       </div>
 
-      {/* Recent Survey Sessions */}
+      {/* Recent Mapping Walks */}
       <section className="mt-8 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)]">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-bold text-[#17231E]">Recent Field Surveys</h2>
+          <h2 className="text-sm font-bold text-[#17231E]">Recent Mapping Walks</h2>
           <Link
             to="/admin-nav/field-mapping/history"
             className="text-xs font-semibold text-[#205A3E] hover:underline"
           >
-            View all sessions
+            View all walks
           </Link>
         </div>
 
         {loading ? (
-          <p className="mt-4 text-sm text-[#61736B]">Loading field survey sessions...</p>
+          <p className="mt-4 text-sm text-[#61736B]">Loading mapping walks...</p>
         ) : sessions.length === 0 ? (
           <div className="mt-4 rounded-[var(--radius-control)] border border-dashed border-[#C3D2C8] bg-[#F3F7F4] p-5 text-sm text-[#43554D]">
-            No GPS field surveys have been recorded yet. Start a survey outdoors on campus to record verified paths and checkpoints.
+            No mapping walks have been recorded yet. Tap <strong>Start Campus Mapping</strong> outdoors on campus to map your first route.
           </div>
         ) : (
           <ul className="mt-4 divide-y divide-[#DCE5DF]">
@@ -238,26 +246,26 @@ export function AdminFieldMappingHubPage() {
                     {s.survey_name}
                   </p>
                   <p className="text-xs text-[#61736B] tabular-nums">
-                    Status: {s.session_status} · {Math.round(Number(s.recorded_distance_meters))} m ·{' '}
-                    {s.point_count} pts · {s.checkpoint_count} stops
-                    {s.gap_count > 0 ? ` · ${s.gap_count} gaps` : ''}
+                    {getFriendlySessionStatus(s.session_status)} ·{' '}
+                    {Math.round(Number(s.recorded_distance_meters))} m walked ·{' '}
+                    {s.checkpoint_count} places marked
                   </p>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  {(s.session_status === 'recording' || s.session_status === 'paused') ? (
+                  {s.session_status === 'recording' || s.session_status === 'paused' ? (
                     <Link
                       to={`/admin-nav/field-mapping/session/${s.id}`}
-                      className="rounded-[var(--radius-control)] bg-[#205A3E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#184730]"
+                      className="inline-flex min-h-[38px] items-center rounded-[var(--radius-control)] bg-[#205A3E] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#184730]"
                     >
-                      Resume
+                      Continue
                     </Link>
                   ) : null}
                   <Link
                     to={`/admin-nav/field-mapping/review/${s.id}`}
-                    className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white px-3 py-1.5 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4]"
+                    className="inline-flex min-h-[38px] items-center rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white px-3 py-1.5 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4]"
                   >
-                    Inspect &amp; Review
+                    Review &amp; Publish
                   </Link>
                 </div>
               </li>

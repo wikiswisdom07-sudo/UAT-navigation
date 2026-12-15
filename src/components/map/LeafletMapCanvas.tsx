@@ -43,6 +43,7 @@ interface LeafletMapCanvasProps {
   onMapClickCoordinate?: (lat: number, lng: number) => void;
   draftPin?: { lat: number; lng: number } | null;
   fitCoords?: Array<{ latitude: number; longitude: number }> | null;
+  fitBoundsTrigger?: number;
   recenterKey?: number;
   heightClassName?: string;
 }
@@ -144,6 +145,7 @@ export function LeafletMapCanvas({
   onMapClickCoordinate,
   draftPin = null,
   fitCoords = null,
+  fitBoundsTrigger = 0,
   recenterKey = 0,
   heightClassName = 'h-[420px] sm:h-[500px]',
 }: LeafletMapCanvasProps) {
@@ -207,14 +209,18 @@ export function LeafletMapCanvas({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !fitCoords || fitCoords.length < 2) return;
+    if (!map || !fitCoords || fitCoords.length === 0) return;
+    if (fitCoords.length === 1) {
+      map.setView([fitCoords[0].latitude, fitCoords[0].longitude], Math.max(zoom, 17));
+      return;
+    }
     const bounds = L.latLngBounds(
       fitCoords.map((pt) => [pt.latitude, pt.longitude] as [number, number]),
     );
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [36, 36], maxZoom: 18 });
     }
-  }, [fitCoords]);
+  }, [fitCoords, fitBoundsTrigger, zoom]);
 
   useEffect(() => {
     const map = mapRef.current;

@@ -137,6 +137,8 @@ export function CampusMapProviderCanvas({
   const [googleLoaded, setGoogleLoaded] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
   const [recenterKey, setRecenterKey] = useState(0);
+  const [fitTrigger, setFitTrigger] = useState(0);
+  const [forceFitMarkers, setForceFitMarkers] = useState(false);
   const googleContainerRef = useRef<HTMLDivElement | null>(null);
 
   const effectiveCenter = verifiedCenter
@@ -317,20 +319,35 @@ export function CampusMapProviderCanvas({
             </span>
           ) : (
             <span className="truncate">
-              Regional Toru-Orua viewport (campus center unverified)
+              Regional Toru-Orua view — campus center not set yet
             </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {markers.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                setForceFitMarkers(true);
+                setFitTrigger((n) => n + 1);
+              }}
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#DCE5DF] bg-white px-2.5 py-1 text-xs font-medium text-[#205A3E] hover:bg-[#F3F7F4] cursor-pointer"
+              title="Zoom map to show all mapped campus places"
+            >
+              <span>Fit Campus Locations</span>
+            </button>
+          ) : null}
+
           {onCenterOnUser ? (
             <button
               type="button"
               onClick={() => {
+                setForceFitMarkers(false);
                 onCenterOnUser();
                 setRecenterKey((k) => k + 1);
               }}
-              className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-[#DCE5DF] bg-white px-2.5 py-1 text-xs font-medium text-[#205A3E] hover:bg-[#F3F7F4] cursor-pointer"
+              className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[#DCE5DF] bg-white px-2.5 py-1 text-xs font-medium text-[#205A3E] hover:bg-[#F3F7F4] cursor-pointer"
               title="Center map on current GPS location"
             >
               <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
@@ -342,7 +359,7 @@ export function CampusMapProviderCanvas({
           <button
             type="button"
             onClick={() => setProviderMode('leaflet_osm')}
-            className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+            className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
               providerMode === 'leaflet_osm'
                 ? 'bg-[#205A3E] text-white'
                 : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
@@ -354,7 +371,7 @@ export function CampusMapProviderCanvas({
           <button
             type="button"
             onClick={() => setProviderMode('campus_only')}
-            className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+            className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
               providerMode === 'campus_only'
                 ? 'bg-[#205A3E] text-white'
                 : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
@@ -369,7 +386,7 @@ export function CampusMapProviderCanvas({
                 type="button"
                 onClick={() => setProviderMode('google_roadmap')}
                 title="Google Maps Roadmap"
-                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   providerMode === 'google_roadmap'
                     ? 'bg-[#205A3E] text-white'
                     : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
@@ -381,7 +398,7 @@ export function CampusMapProviderCanvas({
                 type="button"
                 onClick={() => setProviderMode('google_satellite')}
                 title="Google Maps Satellite"
-                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   providerMode === 'google_satellite'
                     ? 'bg-[#205A3E] text-white'
                     : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
@@ -393,7 +410,7 @@ export function CampusMapProviderCanvas({
                 type="button"
                 onClick={() => setProviderMode('google_hybrid')}
                 title="Google Maps Hybrid"
-                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   providerMode === 'google_hybrid'
                     ? 'bg-[#205A3E] text-white'
                     : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
@@ -425,7 +442,12 @@ export function CampusMapProviderCanvas({
           interactiveClickCoordinate={interactiveClickCoordinate}
           onMapClickCoordinate={onMapClickCoordinate}
           draftPin={draftPin}
-          fitCoords={fitCoords}
+          fitCoords={
+            forceFitMarkers && markers.length > 0
+              ? markers.map((m) => ({ latitude: m.latitude, longitude: m.longitude }))
+              : fitCoords
+          }
+          fitBoundsTrigger={fitTrigger}
           recenterKey={recenterKey}
           heightClassName={heightClassName}
         />

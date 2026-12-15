@@ -1,22 +1,46 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   Building2,
   CheckSquare,
   Compass,
-  GraduationCap,
+  ExternalLink,
+  HelpCircle,
   Image as ImageIcon,
-  Map,
-  Plus,
+  MapPin,
+  Play,
+  Sparkles,
+  Trash2,
 } from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
+import { GuidedTourDialog } from '../../components/onboarding/GuidedTourDialog';
+import {
+  ADMIN_GUIDED_TOUR_STEPS,
+  ADMIN_TOUR_STORAGE_KEY,
+  hasCompletedTour,
+  markTourCompleted,
+  resetTourCompleted,
+} from '../../lib/onboarding/tourSteps';
+import {
+  clearSurveyRecoverySnapshot,
+  loadSurveyRecoverySnapshot,
+  type SurveyRecoverySnapshot,
+} from '../../lib/geospatial/surveyRecoveryBuffer';
 import {
   fetchAdminDashboardSnapshot,
   type AdminDashboardSnapshot,
 } from '../../lib/services/adminDataService';
-import { fetchPhase3DashboardCounts } from '../../lib/services/fieldSurveyService';
+import {
+  fetchPhase3DashboardCounts,
+  fetchSurveySessionsAdmin,
+  type SurveySessionRow,
+} from '../../lib/services/fieldSurveyService';
 
 export function AdminDashboardPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+
   const [snapshot, setSnapshot] = useState<AdminDashboardSnapshot | null>(null);
   const [phase3Counts, setPhase3Counts] = useState<{
     surveySessions: number;
@@ -27,16 +51,42 @@ export function AdminDashboardPage() {
     pendingReviewSessions: number;
     activeClosures: number;
   } | null>(null);
+  const [unfinishedSession, setUnfinishedSession] = useState<SurveySessionRow | null>(null);
+  const [recoveryBuffer, setRecoveryBuffer] = useState<SurveyRecoverySnapshot | null>(() =>
+    loadSurveyRecoverySnapshot(),
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [tourOpen, setTourOpen] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return !hasCompletedTour(ADMIN_TOUR_STORAGE_KEY);
+  });
+
+  useEffect(() => {
+    if (searchParams.get('tour') === '1') {
+      resetTourCompleted(ADMIN_TOUR_STORAGE_KEY);
+      setTourOpen(true);
+      setSearchParams({}, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
   useEffect(() => {
     let active = true;
-    void Promise.all([fetchAdminDashboardSnapshot(), fetchPhase3DashboardCounts()])
-      .then(([data, p3]) => {
+    void Promise.all([
+      fetchAdminDashboardSnapshot(),
+      fetchPhase3DashboardCounts(),
+      fetchSurveySessionsAdmin().catch(() => [] as SurveySessionRow[]),
+    ])
+      .then(([data, p3, sessions]) => {
         if (!active) return;
         setSnapshot(data);
         setPhase3Counts(p3);
+        const activeOrPaused =
+          sessions.find(
+            (s) => s.session_status === 'recording' || s.session_status === 'paused',
+          ) ?? null;
+        setUnfinishedSession(activeOrPaused);
         setLoading(false);
       })
       .catch((err: unknown) => {
@@ -49,219 +99,271 @@ export function AdminDashboardPage() {
     };
   }, []);
 
-  const statCards = [
-    { label: 'Published Locations', value: snapshot?.publishedLocations ?? 0 },
-    { label: 'Draft Locations', value: snapshot?.draftLocations ?? 0 },
-    { label: 'Awaiting Verification', value: snapshot?.awaitingReviewLocations ?? 0 },
-    { label: 'Active Faculties', value: snapshot?.activeFaculties ?? 0 },
-    { label: 'Active Departments', value: snapshot?.activeDepartments ?? 0 },
-    { label: 'Uploaded Photographs', value: snapshot?.uploadedPhotos ?? 0 },
-    { label: 'Field Surveys', value: phase3Counts?.surveySessions ?? 0 },
-    { label: 'Published Walkways', value: phase3Counts?.publishedEdges ?? 0 },
-    { label: 'Graph Nodes', value: phase3Counts?.navigationNodes ?? 0 },
-    { label: 'Pending Survey Reviews', value: phase3Counts?.pendingReviewSessions ?? 0 },
+  const totalPlacesAdded =
+    (snapshot?.publishedLocations ?? 0) + (snapshot?.draftLocations ?? 0);
+
+  const progressCards = [
+    { label: 'Places Added', value: totalPlacesAdded },
+    { label: 'Places Published', value: snapshot?.publishedLocations ?? 0 },
+    { label: 'Walking Paths Recorded', value: phase3Counts?.recordedSegments ?? 0 },
+    {
+      label: 'Sessions Awaiting Review',
+      value: phase3Counts?.pendingReviewSessions ?? 0,
+    },
   ];
 
-  const isDatabaseEmpty =
-    snapshot &&
-    snapshot.publishedLocations === 0 &&
-    snapshot.draftLocations === 0;
+  const resumeSessionId = recoveryBuffer?.sessionId ?? unfinishedSession?.id ?? null;
+  const resumeSessionTitle =
+    recoveryBuffer?.surveyName ?? unfinishedSession?.survey_name ?? 'Campus Mapping Walk';
 
   return (
     <AdminLayout
-      title="Administrator Dashboard"
-      subtitle="Live overview of University of Africa, Toru-Orua campus records"
+      title="Admin Home"
+      subtitle="University of Africa, Toru-Orua campus navigation workspace"
     >
       {error ? (
-        <div className="mb-6 rounded-[var(--radius-card)] border border-[#ED2637]/30 bg-[#FDECEE] p-4 text-sm text-[#ED2637]">
+        <div
+          role="alert"
+          className="mb-5 rounded-[var(--radius-card)] border border-[#ED2637]/30 bg-[#FDECEE] p-4 text-sm text-[#ED2637]"
+        >
           {error}
         </div>
       ) : null}
 
-      {/* Real Supabase Counts */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-        {statCards.map((card) => (
+      {/* Focused Welcome Hero + Single Dominant Primary CTA */}
+      <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 sm:p-8 shadow-[var(--shadow-card)]">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="max-w-xl">
+            <h2 className="text-2xl sm:text-3xl font-bold text-[#17231E]">
+              Welcome back, Admin.
+            </h2>
+            <p className="mt-2 text-sm sm:text-base text-[#43554D] leading-relaxed">
+              Manage campus places and help everyone find their way around UAT.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <Link
+              to="/admin-nav/field-mapping/new"
+              data-tour-target="admin-start-mapping"
+              className="inline-flex min-h-[50px] items-center justify-center gap-2.5 rounded-[var(--radius-control)] bg-[#205A3E] px-6 py-3 text-sm sm:text-base font-semibold text-white shadow-sm hover:bg-[#184730] transition-colors"
+            >
+              <Compass className="h-5 w-5 shrink-0" aria-hidden="true" />
+              <span>Start Campus Mapping</span>
+            </Link>
+
+            <button
+              type="button"
+              onClick={() => setTourOpen(true)}
+              className="inline-flex min-h-[46px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-4 py-2 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4] cursor-pointer"
+            >
+              <Sparkles className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
+              <span>Take Tour</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Continue Unfinished Mapping Session Prompt */}
+      {resumeSessionId ? (
+        <section className="mt-5 rounded-[var(--radius-card)] border border-[#ED2637]/35 bg-[#FDECEE] p-5">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <AlertTriangle
+                className="mt-0.5 h-5 w-5 text-[#ED2637] shrink-0"
+                aria-hidden="true"
+              />
+              <div>
+                <h3 className="text-sm font-bold text-[#17231E]">
+                  Continue Your Mapping Session: {resumeSessionTitle}
+                </h3>
+                <p className="mt-1 text-xs text-[#43554D]">
+                  {recoveryBuffer
+                    ? `${recoveryBuffer.points.length} walking points saved on this device (${Math.round(
+                        recoveryBuffer.recordedDistanceMeters,
+                      )} m walked). Resume to finish or review.`
+                    : 'You have an unfinished mapping walk ready to resume or review.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Link
+                to={`/admin-nav/field-mapping/session/${resumeSessionId}`}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#184730]"
+              >
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Continue Session</span>
+              </Link>
+              <Link
+                to={`/admin-nav/field-mapping/review/${resumeSessionId}`}
+                className="inline-flex min-h-[44px] items-center rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3.5 py-2 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4]"
+              >
+                Review &amp; Finish
+              </Link>
+              {recoveryBuffer ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearSurveyRecoverySnapshot();
+                    setRecoveryBuffer(null);
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-1 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-white px-3 py-2 text-xs font-semibold text-[#ED2637] hover:bg-[#FDECEE] cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Discard Local Copy</span>
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Simple Progress Summary */}
+      <section className="mt-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {progressCards.map((card) => (
           <div
             key={card.label}
-            className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 shadow-[var(--shadow-card)]"
+            className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)]"
           >
-            <p className="text-xs text-[#61736B]">{card.label}</p>
-            <p className="mt-2 text-2xl font-bold tabular-nums text-[#17231E]">
+            <p className="text-xs font-medium text-[#61736B]">{card.label}</p>
+            <p className="mt-2 text-2xl sm:text-3xl font-bold tabular-nums text-[#17231E]">
               {loading ? '—' : card.value}
             </p>
           </div>
         ))}
-      </div>
+      </section>
 
-      {/* Onboarding Empty State when no locations exist yet */}
-      {!loading && isDatabaseEmpty ? (
-        <div className="mt-6 rounded-[var(--radius-card)] border border-[#39865F]/40 bg-white p-6 shadow-[var(--shadow-card)]">
-          <h2 className="text-base font-bold text-[#17231E]">
-            Your campus database is ready for field data
-          </h2>
-          <p className="mt-1.5 text-sm text-[#43554D] max-w-2xl leading-relaxed">
-            Start by setting the verified Toru-Orua campus center in Settings, adding real
-            faculties and departments, and capturing verified building coordinates using the Map
-            Editor or New Location form.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-3">
-            <Link
-              to="/admin-nav/locations/new"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#184730]"
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Add First Location</span>
-            </Link>
-            <Link
-              to="/admin-nav/settings"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white px-4 py-2 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4]"
-            >
-              <span>Configure Campus Center</span>
-            </Link>
-          </div>
-        </div>
-      ) : null}
-
-      {/* Quick Actions */}
-      <div className="mt-8">
-        <h2 className="text-sm font-semibold text-[#17231E]">Quick Actions</h2>
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Clear Secondary Actions */}
+      <section className="mt-8">
+        <h2 className="text-sm font-semibold text-[#17231E]">Quick Workspace Tasks</h2>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <Link
-            to="/admin-nav/locations/new"
-            className="flex items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
+            to="/admin-nav/locations"
+            className="flex min-h-[60px] items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#205A3E] transition-colors"
           >
-            <Plus className="h-5 w-5 text-[#205A3E]" aria-hidden="true" />
-            <span className="text-sm font-semibold text-[#17231E]">Add Location</span>
+            <MapPin className="h-5 w-5 text-[#205A3E] shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-[#17231E]">Manage Places</p>
+              <p className="text-xs text-[#61736B]">View buildings, rooms, and statuses</p>
+            </div>
           </Link>
+
           <Link
             to="/admin-nav/faculties"
-            className="flex items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
+            className="flex min-h-[60px] items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#205A3E] transition-colors"
           >
-            <Building2 className="h-5 w-5 text-[#39865F]" aria-hidden="true" />
-            <span className="text-sm font-semibold text-[#17231E]">Add Faculty</span>
+            <Building2 className="h-5 w-5 text-[#39865F] shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-[#17231E]">Faculties &amp; Departments</p>
+              <p className="text-xs text-[#61736B]">Check which academic units need mapping</p>
+            </div>
           </Link>
+
           <Link
-            to="/admin-nav/departments"
-            className="flex items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
+            to="/admin-nav/media?tab=landing"
+            className="flex min-h-[60px] items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#205A3E] transition-colors"
           >
-            <GraduationCap className="h-5 w-5 text-[#39865F]" aria-hidden="true" />
-            <span className="text-sm font-semibold text-[#17231E]">Add Department</span>
+            <ImageIcon className="h-5 w-5 text-[#39865F] shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-[#17231E]">Website Images</p>
+              <p className="text-xs text-[#61736B]">Upload hero banner, crest, and place photos</p>
+            </div>
           </Link>
-          <Link
-            to="/admin-nav/map-editor"
-            className="flex items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
-          >
-            <Map className="h-5 w-5 text-[#ED2637]" aria-hidden="true" />
-            <span className="text-sm font-semibold text-[#17231E]">Open Map Editor</span>
-          </Link>
+
           <Link
             to="/admin-nav/review"
-            className="flex items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
+            className="flex min-h-[60px] items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#205A3E] transition-colors"
           >
-            <CheckSquare className="h-5 w-5 text-[#205A3E]" aria-hidden="true" />
-            <span className="text-sm font-semibold text-[#17231E]">Review Locations</span>
+            <CheckSquare className="h-5 w-5 text-[#205A3E] shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-[#17231E]">Review &amp; Publish</p>
+              <p className="text-xs text-[#61736B]">Approve draft places and walked paths</p>
+            </div>
           </Link>
+
           <Link
-            to="/admin-nav/media"
-            className="flex items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
+            to="/map"
+            className="flex min-h-[60px] items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#205A3E] transition-colors"
           >
-            <ImageIcon className="h-5 w-5 text-[#39865F]" aria-hidden="true" />
-            <span className="text-sm font-semibold text-[#17231E]">Upload Photographs</span>
+            <ExternalLink className="h-5 w-5 text-[#39865F] shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-[#17231E]">View Public Map</p>
+              <p className="text-xs text-[#61736B]">See what students and visitors see</p>
+            </div>
           </Link>
+
           <Link
-            to="/admin-nav/field-mapping/new"
-            className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[#205A3E]/30 bg-[#E6EFE9] p-4 hover:border-[#205A3E]"
+            to="/admin-nav/help"
+            className="flex min-h-[60px] items-center gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#205A3E] transition-colors"
           >
-            <span className="inline-flex items-center gap-3">
-              <Compass className="h-5 w-5 text-[#205A3E]" aria-hidden="true" />
-              <span className="text-sm font-semibold text-[#17231E]">Start GPS Survey</span>
-            </span>
-          </Link>
-          <Link
-            to="/admin-nav/routes"
-            className="flex items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 hover:border-[#39865F]"
-          >
-            <span className="inline-flex items-center gap-3">
-              <Map className="h-5 w-5 text-[#39865F]" aria-hidden="true" />
-              <span className="text-sm font-semibold text-[#17231E]">Pedestrian Graph</span>
-            </span>
+            <HelpCircle className="h-5 w-5 text-[#205A3E] shrink-0" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-[#17231E]">Help &amp; Tutorial</p>
+              <p className="text-xs text-[#61736B]">Step-by-step campus mapping guide</p>
+            </div>
           </Link>
         </div>
-      </div>
+      </section>
 
-      {/* Recent Facilities & Recent Activity */}
-      <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)]">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#17231E]">Recently Updated Facilities</h2>
+      {/* Recently Updated Places */}
+      {snapshot && snapshot.recentLocations.length > 0 ? (
+        <section className="mt-8 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)]">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-bold text-[#17231E]">Recently Updated Places</h2>
             <Link
               to="/admin-nav/locations"
               className="text-xs font-semibold text-[#205A3E] hover:underline"
             >
-              View all
+              See all places
             </Link>
           </div>
-
-          {!snapshot?.recentLocations.length ? (
-            <p className="mt-4 text-sm text-[#61736B]">No locations recorded yet.</p>
-          ) : (
-            <ul className="mt-4 divide-y divide-[#DCE5DF]">
-              {snapshot.recentLocations.map((loc) => (
-                <li key={loc.id} className="py-3 first:pt-0 last:pb-0">
-                  <Link
-                    to={`/admin-nav/locations/${loc.id}`}
-                    className="flex items-center justify-between gap-3 hover:text-[#205A3E]"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#17231E] truncate">
-                        {loc.name}
-                      </p>
-                      <p className="text-xs text-[#61736B]">
-                        {loc.publication_status} · {loc.verification_status}
-                      </p>
-                    </div>
-                    <span className="text-xs text-[#43554D] shrink-0">
-                      {new Date(loc.updated_at).toLocaleDateString()}
-                    </span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-
-        <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)]">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-bold text-[#17231E]">Recent Administrative Activity</h2>
-            <Link
-              to="/admin-nav/activity"
-              className="text-xs font-semibold text-[#205A3E] hover:underline"
-            >
-              View log
-            </Link>
-          </div>
-
-          {!snapshot?.recentLogs.length ? (
-            <p className="mt-4 text-sm text-[#61736B]">No audit activity logged yet.</p>
-          ) : (
-            <ul className="mt-4 divide-y divide-[#DCE5DF]">
-              {snapshot.recentLogs.map((log) => (
-                <li key={log.id} className="py-3 first:pt-0 last:pb-0 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#17231E]">{log.action}</span>
-                    <span className="text-[#61736B] tabular-nums">
-                      {new Date(log.created_at).toLocaleString()}
-                    </span>
+          <ul className="mt-4 divide-y divide-[#DCE5DF]">
+            {snapshot.recentLocations.slice(0, 5).map((loc) => (
+              <li key={loc.id} className="py-3 first:pt-0 last:pb-0">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <Link
+                      to={`/admin-nav/locations/${loc.id}`}
+                      className="text-sm font-semibold text-[#17231E] hover:text-[#205A3E] truncate block"
+                    >
+                      {loc.name}
+                    </Link>
+                    <p className="text-xs text-[#61736B]">
+                      {loc.publication_status === 'published'
+                        ? 'Live on public map'
+                        : loc.verification_status === 'verified'
+                          ? 'Verified · ready to publish'
+                          : 'Draft'}
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-[#43554D]">
-                    {log.actor_email ?? 'System'} · {log.entity_type}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/admin-nav/field-mapping/new?locationId=${loc.id}`)}
+                    className="shrink-0 rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 py-1.5 text-xs font-semibold text-[#205A3E] hover:bg-[#F3F7F4] cursor-pointer"
+                  >
+                    Map Outdoors
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      <GuidedTourDialog
+        open={tourOpen}
+        steps={ADMIN_GUIDED_TOUR_STEPS}
+        tourLabel="Admin Quick Tour"
+        onClose={() => {
+          markTourCompleted(ADMIN_TOUR_STORAGE_KEY);
+          setTourOpen(false);
+        }}
+        onComplete={() => {
+          markTourCompleted(ADMIN_TOUR_STORAGE_KEY);
+          setTourOpen(false);
+        }}
+      />
     </AdminLayout>
   );
 }

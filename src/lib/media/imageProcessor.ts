@@ -12,7 +12,18 @@ const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MB pre-compression limit
 const MAX_OUTPUT_BYTES = 5 * 1024 * 1024; // 5 MB Supabase bucket limit
 const MAX_DIMENSION_PX = 1600;
 
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+function isHeicOrHeif(file: File): boolean {
+  const mime = file.type.toLowerCase();
+  const name = file.name.toLowerCase();
+  return (
+    mime.includes('heic') ||
+    mime.includes('heif') ||
+    name.endsWith('.heic') ||
+    name.endsWith('.heif')
+  );
+}
 
 async function verifyImageMagicBytes(file: File): Promise<boolean> {
   const slice = file.slice(0, 12);
@@ -84,17 +95,30 @@ function canvasToBlob(
 export async function validateAndStripExifImage(
   file: File,
 ): Promise<ProcessedImageResult> {
-  if (!ALLOWED_MIME_TYPES.has(file.type)) {
-    throw new Error('Only JPEG, PNG, and WebP photographs are allowed.');
+  if (isHeicOrHeif(file)) {
+    throw new Error(
+      'This iPhone/HEIC photo format cannot be uploaded directly here. Please take a photo with the camera button or export/convert the photo to JPG or PNG first.',
+    );
+  }
+
+  const lowerName = file.name.toLowerCase();
+  const hasAllowedExtension =
+    lowerName.endsWith('.jpg') ||
+    lowerName.endsWith('.jpeg') ||
+    lowerName.endsWith('.png') ||
+    lowerName.endsWith('.webp');
+
+  if (!ALLOWED_MIME_TYPES.has(file.type.toLowerCase()) && !(file.type === '' && hasAllowedExtension)) {
+    throw new Error('Only JPEG, PNG, and WebP photographs are supported.');
   }
 
   if (file.size <= 0 || file.size > MAX_INPUT_BYTES) {
-    throw new Error('Selected photograph must be smaller than 15 MB.');
+    throw new Error('Selected photograph must be smaller than 15 MB before compression (5 MB max upload).');
   }
 
   const validHeader = await verifyImageMagicBytes(file);
   if (!validHeader) {
-    throw new Error('File contents do not match a valid JPEG, PNG, or WebP image.');
+    throw new Error('This file does not appear to be a valid JPEG, PNG, or WebP photograph.');
   }
 
   const img = await loadBitmap(file);

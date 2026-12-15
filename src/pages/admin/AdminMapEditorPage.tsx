@@ -250,6 +250,7 @@ export function AdminMapEditorPage() {
             interactiveClickCoordinate
             onMapClickCoordinate={handleMapClick}
             draftPin={draftPin}
+            fitCoords={existingMarkers.length > 0 ? existingMarkers : null}
             heightClassName="h-[460px] sm:h-[540px]"
           />
           <p className="mt-2 text-xs text-[#61736B]">

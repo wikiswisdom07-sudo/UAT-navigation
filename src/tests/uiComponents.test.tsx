@@ -76,17 +76,22 @@ describe('Field Mapping & Public Navigation UI Components', () => {
     expect(
       await screen.findByText(/Live campus database connection pending/i),
     ).toBeInTheDocument();
+    expect(screen.getByText(/1\. Where are you\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/2\. Where are you going\?/i)).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Search buildings, faculties/i)).toBeInTheDocument();
   });
 
-  it('renders AdminFieldSurveyRecorderPage controls for guided location capture and starting GPS survey', async () => {
+  it('renders AdminFieldSurveyRecorderPage guided mapping preparation and starting place form', async () => {
     render(
       <MemoryRouter>
         <AdminFieldSurveyRecorderPage />
       </MemoryRouter>,
     );
-    expect(await screen.findByText(/1\. Configure & Start Path Survey/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Capture Location/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Start Recording/i })).toBeInTheDocument();
+    expect(await screen.findByText(/Ready to map the campus\?/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Get My Location/i })).toBeInTheDocument();
+    expect(screen.getByText(/Mark Your Starting Place/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /Save Place & Start Walking/i }),
+    ).toBeInTheDocument();
   });
 });

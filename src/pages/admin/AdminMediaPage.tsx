@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Camera,
   CheckCircle2,
   EyeOff,
   Image as ImageIcon,
+  Pencil,
   ShieldCheck,
   Star,
   Trash2,
   Upload,
 } from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
+import {
+  PhotoPickerField,
+  validateQuickPhotoSelection,
+} from '../../components/media/PhotoPickerField';
 import { Button } from '../../components/ui/Button';
 import { CAMPUS_PHOTO_ASSETS, UNIVERSITY_CREST_CONFIG } from '../../config/campusMedia';
 import { useAdminAuth } from '../../context/AdminAuthContext';
@@ -41,6 +47,7 @@ type PhotoItem = Database['public']['Tables']['location_photos']['Row'] & {
 interface LandingSlotOption {
   slotKey: CampusPhotoKey | 'universityCrest';
   label: string;
+  friendlyPurpose: string;
   defaultTitle: string;
   defaultCaption: string;
   defaultAlt: string;
@@ -50,6 +57,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'campusHero',
     label: 'Landing Hero Banner',
+    friendlyPurpose: 'Main banner photo shown at the top of the public welcome page',
     defaultTitle: CAMPUS_PHOTO_ASSETS.campusHero.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.campusHero.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.campusHero.alt,
@@ -57,6 +65,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'mainGate',
     label: 'Main Entrance Gate Showcase',
+    friendlyPurpose: 'Public campus gallery slot for the main entrance gate',
     defaultTitle: CAMPUS_PHOTO_ASSETS.mainGate.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.mainGate.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.mainGate.alt,
@@ -64,6 +73,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'senateBuilding',
     label: 'Senate & Central Administration',
+    friendlyPurpose: 'Public campus gallery slot for the Senate building',
     defaultTitle: CAMPUS_PHOTO_ASSETS.senateBuilding.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.senateBuilding.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.senateBuilding.alt,
@@ -71,6 +81,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'centralLibrary',
     label: 'University Central Library',
+    friendlyPurpose: 'Public campus gallery slot for the Central Library',
     defaultTitle: CAMPUS_PHOTO_ASSETS.centralLibrary.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.centralLibrary.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.centralLibrary.alt,
@@ -78,6 +89,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'facultySciences',
     label: 'Faculty of Basic & Applied Sciences',
+    friendlyPurpose: 'Public campus gallery slot for Faculty of Basic & Applied Sciences',
     defaultTitle: CAMPUS_PHOTO_ASSETS.facultySciences.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.facultySciences.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.facultySciences.alt,
@@ -85,6 +97,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'lectureComplex',
     label: 'Main Lecture Theatre Complex',
+    friendlyPurpose: 'Public campus gallery slot for the Lecture Theatre Complex',
     defaultTitle: CAMPUS_PHOTO_ASSETS.lectureComplex.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.lectureComplex.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.lectureComplex.alt,
@@ -92,6 +105,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'ictCentre',
     label: 'ICT & CBT Centre',
+    friendlyPurpose: 'Public campus gallery slot for the ICT & CBT Centre',
     defaultTitle: CAMPUS_PHOTO_ASSETS.ictCentre.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.ictCentre.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.ictCentre.alt,
@@ -99,6 +113,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'healthCentre',
     label: 'University Health Centre',
+    friendlyPurpose: 'Public campus gallery slot for the University Health Centre',
     defaultTitle: CAMPUS_PHOTO_ASSETS.healthCentre.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.healthCentre.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.healthCentre.alt,
@@ -106,6 +121,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'studentCommons',
     label: 'Student Affairs & Hostel Commons',
+    friendlyPurpose: 'Public campus gallery slot for Student Affairs & Hostels',
     defaultTitle: CAMPUS_PHOTO_ASSETS.studentCommons.title,
     defaultCaption: CAMPUS_PHOTO_ASSETS.studentCommons.caption,
     defaultAlt: CAMPUS_PHOTO_ASSETS.studentCommons.alt,
@@ -113,6 +129,7 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
   {
     slotKey: 'universityCrest',
     label: 'Official University Crest (Authorized Only)',
+    friendlyPurpose: 'Official UAT crest shown across the site header once authorized',
     defaultTitle: 'Official University Crest',
     defaultCaption: 'University of Africa, Toru-Orua',
     defaultAlt: UNIVERSITY_CREST_CONFIG.alt,
@@ -120,12 +137,17 @@ const LANDING_SLOT_OPTIONS: readonly LandingSlotOption[] = [
 ];
 
 export function AdminMediaPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab') === 'landing' ? 'landing' : 'locations';
+
   const { user, membership } = useAdminAuth();
   const { refreshSiteMedia } = useSiteMediaOptional();
   const canPublish =
     membership?.role === 'super_admin' || membership?.role === 'reviewer';
 
-  const [activeTab, setActiveTab] = useState<'locations' | 'landing'>('locations');
+  const [activeTab, setActiveTab] = useState<'locations' | 'landing'>(initialTab);
+  const siteEditorRef = useRef<HTMLFormElement | null>(null);
+  const slotFileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
 
   const [locations, setLocations] = useState<LocationRow[]>([]);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
@@ -147,7 +169,7 @@ export function AdminMediaPage() {
   const [source, setSource] = useState('');
   const [authorization, setAuthorization] = useState('');
 
-  // Landing showcase media form
+  // Website / Landing image slot form
   const [slotKey, setSlotKey] = useState<string>('campusHero');
   const [siteFile, setSiteFile] = useState<File | null>(null);
   const [siteTitle, setSiteTitle] = useState<string>(LANDING_SLOT_OPTIONS[0].defaultTitle);
@@ -174,7 +196,7 @@ export function AdminMediaPage() {
         setTargetLocationId(ref.locations[0].id);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load campus photographs.');
+      setError(err instanceof Error ? err.message : 'Failed to load photographs and website images.');
     } finally {
       setLoading(false);
     }
@@ -183,6 +205,13 @@ export function AdminMediaPage() {
   useEffect(() => {
     void loadMedia();
   }, []);
+
+  const switchTab = (next: 'locations' | 'landing') => {
+    setActiveTab(next);
+    setError(null);
+    setNotice(null);
+    setSearchParams(next === 'landing' ? { tab: 'landing' } : {}, { replace: true });
+  };
 
   const filteredPhotos = useMemo(() => {
     return photos.filter((p) => {
@@ -200,8 +229,9 @@ export function AdminMediaPage() {
     return map;
   }, [siteAssets]);
 
-  const handleSelectSlot = (nextSlot: string) => {
+  const populateSlotForm = (nextSlot: string) => {
     setSlotKey(nextSlot);
+    setError(null);
     const existing = siteAssetsBySlot.get(nextSlot);
     if (existing) {
       setEditingAssetId(existing.id);
@@ -226,6 +256,46 @@ export function AdminMediaPage() {
     }
   };
 
+  const scrollToEditor = () => {
+    if (siteEditorRef.current && typeof siteEditorRef.current.scrollIntoView === 'function') {
+      siteEditorRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  // Synchronous file picker trigger directly on card button click (preserves browser user activation)
+  const handleCardPickImage = (targetSlot: string) => {
+    populateSlotForm(targetSlot);
+    const inputEl = slotFileInputsRef.current[targetSlot];
+    if (inputEl) {
+      inputEl.click();
+    } else {
+      scrollToEditor();
+    }
+  };
+
+  const handleCardFileChange = (targetSlot: string, event: ChangeEvent<HTMLInputElement>) => {
+    const picked = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    if (!picked) return;
+
+    const validationError = validateQuickPhotoSelection(picked);
+    if (validationError) {
+      setError(validationError);
+      setSiteFile(null);
+      return;
+    }
+
+    populateSlotForm(targetSlot);
+    setSiteFile(picked);
+    setError(null);
+    setNotice(
+      `Ready to save "${picked.name}" for ${
+        LANDING_SLOT_OPTIONS.find((s) => s.slotKey === targetSlot)?.label ?? targetSlot
+      }. Review the preview and press Upload Draft Image.`,
+    );
+    scrollToEditor();
+  };
+
   const handleUpload = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!user) return;
@@ -233,17 +303,18 @@ export function AdminMediaPage() {
     setNotice(null);
 
     if (!targetLocationId) {
-      setError('Create and select a campus location first.');
+      setError('Select a campus place first before uploading a photo.');
       return;
     }
     if (!file) {
-      setError('Choose a JPEG, PNG, or WebP photograph file.');
+      setError('Take a photo or choose an image from your gallery first.');
       return;
     }
-    if (altText.trim().length < 3) {
-      setError('Enter accessible alt text (at least 3 characters).');
-      return;
-    }
+
+    const selectedPlaceName =
+      locations.find((l) => l.id === targetLocationId)?.name ?? 'Campus place';
+    const effectiveAlt =
+      altText.trim().length >= 3 ? altText.trim() : `${selectedPlaceName} campus photograph`;
 
     setUploading(true);
     try {
@@ -251,7 +322,7 @@ export function AdminMediaPage() {
         file,
         locationId: targetLocationId,
         caption,
-        altText,
+        altText: effectiveAlt,
         photoType,
         photographerOrSource: source,
         usageAuthorization: authorization,
@@ -263,28 +334,27 @@ export function AdminMediaPage() {
       setSource('');
       setAuthorization('');
       setNotice(
-        'Photograph optimized, stripped of EXIF metadata, and saved to the private draft bucket.',
+        'Photograph saved safely as a draft. It will appear to visitors once published.',
       );
       await loadMedia();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed.');
+      setError(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     } finally {
       setUploading(false);
     }
   };
 
-  const handleSiteMediaSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const submitSiteMedia = async (publishImmediately: boolean) => {
     if (!user) return;
     setError(null);
     setNotice(null);
 
     if (siteTitle.trim().length < 2) {
-      setError('Enter a visual title (at least 2 characters).');
+      setError('Enter a short display title (at least 2 characters).');
       return;
     }
     if (siteAltText.trim().length < 3) {
-      setError('Enter accessible alt text (at least 3 characters).');
+      setError('Enter accessible description text (at least 3 characters).');
       return;
     }
 
@@ -294,7 +364,7 @@ export function AdminMediaPage() {
     setUploading(true);
     try {
       if (siteFile) {
-        await uploadSiteMediaAssetAdmin({
+        const saved = await uploadSiteMediaAssetAdmin({
           file: siteFile,
           slotKey,
           title: siteTitle,
@@ -305,10 +375,17 @@ export function AdminMediaPage() {
           displayOrder,
           uploadedBy: user.id,
         });
+
+        if (publishImmediately && canPublish) {
+          await publishSiteMediaAssetAdmin(saved);
+          setNotice(`Uploaded and published "${siteTitle}" to the public website.`);
+        } else {
+          setNotice(
+            'Image saved as a draft. Press Publish when you are ready to show it on the public site.',
+          );
+        }
         setSiteFile(null);
-        setNotice(
-          'Landing page visual stripped of EXIF metadata and saved to the private draft bucket.',
-        );
+        setEditingAssetId(saved.id);
       } else if (editingAssetId) {
         await updateSiteMediaMetadataAdmin({
           id: editingAssetId,
@@ -319,7 +396,7 @@ export function AdminMediaPage() {
           usageAuthorization: siteAuthNote,
           displayOrder,
         });
-        setNotice('Updated landing page media caption and metadata.');
+        setNotice('Updated website image title and caption.');
       } else {
         setError('Choose a JPEG, PNG, or WebP image file to upload to this slot.');
         setUploading(false);
@@ -329,10 +406,19 @@ export function AdminMediaPage() {
       await loadMedia();
       await refreshSiteMedia();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save landing page media.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not save website image. Any existing published image was left unchanged.',
+      );
     } finally {
       setUploading(false);
     }
+  };
+
+  const handleSiteMediaSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    await submitSiteMedia(false);
   };
 
   const handlePublish = async (photo: PhotoItem) => {
@@ -352,10 +438,10 @@ export function AdminMediaPage() {
     setError(null);
     try {
       await setPrimaryPhotoAdmin(photo.location_id, photo.id);
-      setNotice(`Updated primary photograph for "${photo.locationName}".`);
+      setNotice(`Updated main photograph for "${photo.locationName}".`);
       await loadMedia();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update primary photograph.');
+      setError(err instanceof Error ? err.message : 'Could not update main photograph.');
     }
   };
 
@@ -363,7 +449,7 @@ export function AdminMediaPage() {
     setError(null);
     try {
       await deletePhotoAdmin(photo);
-      setNotice('Photograph deleted from database and storage.');
+      setNotice('Photograph removed.');
       await loadMedia();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not remove photograph.');
@@ -380,7 +466,7 @@ export function AdminMediaPage() {
       await loadMedia();
       await refreshSiteMedia();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not publish landing media.');
+      setError(err instanceof Error ? err.message : 'Could not publish website image.');
     }
   };
 
@@ -390,11 +476,11 @@ export function AdminMediaPage() {
     setNotice(null);
     try {
       await unpublishSiteMediaAssetAdmin(asset);
-      setNotice(`Unpublished "${asset.title}" back to private draft storage.`);
+      setNotice(`Moved "${asset.title}" back to private draft status.`);
       await loadMedia();
       await refreshSiteMedia();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not unpublish landing media.');
+      setError(err instanceof Error ? err.message : 'Could not unpublish website image.');
     }
   };
 
@@ -428,58 +514,72 @@ export function AdminMediaPage() {
     setError(null);
     try {
       await deleteSiteMediaAssetAdmin(asset);
-      setNotice(`Removed "${asset.title}" from storage; landing slot reverted to placeholder.`);
+      setNotice(`Removed "${asset.title}". The website slot now uses its default placeholder.`);
+      if (editingAssetId === asset.id) {
+        setEditingAssetId(null);
+      }
       await loadMedia();
       await refreshSiteMedia();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not remove landing media.');
+      setError(err instanceof Error ? err.message : 'Could not remove website image.');
     }
   };
 
+  const selectedSlotMeta =
+    LANDING_SLOT_OPTIONS.find((opt) => opt.slotKey === slotKey) ?? LANDING_SLOT_OPTIONS[0];
+  const currentSlotAsset = siteAssetsBySlot.get(slotKey);
+
   return (
     <AdminLayout
-      title="Campus Photographs & Visuals"
-      subtitle="Upload verified UAT building photos and landing page showcase media (EXIF stripped automatically)"
+      title="Photos & Website Images"
+      subtitle="Upload campus building photos from your camera or gallery, and manage public website banners"
     >
       <div className="mb-5 flex flex-wrap gap-2 border-b border-[#DCE5DF] pb-3">
         <button
           type="button"
-          onClick={() => setActiveTab('locations')}
-          className={`inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-control)] px-4 text-xs font-semibold cursor-pointer ${
+          onClick={() => switchTab('locations')}
+          className={`inline-flex min-h-[42px] items-center gap-2 rounded-[var(--radius-control)] px-4 text-xs font-semibold cursor-pointer ${
             activeTab === 'locations'
               ? 'bg-[#205A3E] text-white'
               : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
           }`}
         >
           <Camera className="h-4 w-4" aria-hidden="true" />
-          <span>Location Photographs ({photos.length})</span>
+          <span>Campus Place Photos ({photos.length})</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveTab('landing')}
-          className={`inline-flex min-h-[40px] items-center gap-2 rounded-[var(--radius-control)] px-4 text-xs font-semibold cursor-pointer ${
+          onClick={() => switchTab('landing')}
+          className={`inline-flex min-h-[42px] items-center gap-2 rounded-[var(--radius-control)] px-4 text-xs font-semibold cursor-pointer ${
             activeTab === 'landing'
               ? 'bg-[#205A3E] text-white'
               : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
           }`}
         >
           <ImageIcon className="h-4 w-4" aria-hidden="true" />
-          <span>Landing Page &amp; Showcase Media ({siteAssets.length}/10)</span>
+          <span>Website Images ({siteAssets.length}/10)</span>
         </button>
       </div>
 
       {error ? (
         <div
           role="alert"
-          className="mb-4 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637]"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637]"
         >
-          {error}
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            className="font-semibold underline cursor-pointer"
+          >
+            Dismiss
+          </button>
         </div>
       ) : null}
 
       {notice ? (
-        <div className="mb-4 rounded-[var(--radius-control)] border border-[#39865F]/30 bg-[#E6EFE9] p-3 text-xs text-[#205A3E]">
+        <div className="mb-4 rounded-[var(--radius-control)] border border-[#39865F]/30 bg-[#E6EFE9] p-3 text-xs font-medium text-[#205A3E]">
           {notice}
         </div>
       ) : null}
@@ -493,17 +593,17 @@ export function AdminMediaPage() {
             >
               <div className="flex items-center gap-2">
                 <Camera className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
-                <h2 className="text-base font-bold text-[#17231E]">Upload Building Photo</h2>
+                <h2 className="text-base font-bold text-[#17231E]">Add Campus Place Photo</h2>
               </div>
 
               <p className="text-xs text-[#43554D] leading-relaxed">
-                Images are re-encoded in-browser (max 1600 px) to strip camera EXIF GPS/device
-                metadata before upload to the private draft bucket.
+                Take a fresh photo outside a building or choose one saved on your device. Camera
+                location metadata is removed automatically before saving.
               </p>
 
               <div>
                 <label htmlFor="media-loc" className="block text-xs font-semibold text-[#17231E]">
-                  Campus Location *
+                  Campus Place *
                 </label>
                 <select
                   id="media-loc"
@@ -511,10 +611,10 @@ export function AdminMediaPage() {
                   value={targetLocationId}
                   onChange={(e) => setTargetLocationId(e.target.value)}
                   disabled={locations.length === 0}
-                  className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
                 >
                   {locations.length === 0 ? (
-                    <option value="">No locations recorded yet</option>
+                    <option value="">No places added yet</option>
                   ) : (
                     locations.map((loc) => (
                       <option key={loc.id} value={loc.id}>
@@ -525,28 +625,23 @@ export function AdminMediaPage() {
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="media-file" className="block text-xs font-semibold text-[#17231E]">
-                  Image File (JPEG, PNG, or WebP, max 5 MB) *
-                </label>
-                <input
-                  id="media-file"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  capture="environment"
-                  onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-                  className="mt-1.5 block w-full text-xs text-[#43554D]"
-                />
-              </div>
+              <PhotoPickerField
+                label="Photograph *"
+                helperText="Supports JPEG, PNG, or WebP up to 5 MB after automatic resizing."
+                file={file}
+                onFileChange={setFile}
+                disabled={uploading || locations.length === 0}
+                galleryInputId="media-file-gallery"
+                cameraInputId="media-file-camera"
+              />
 
               <div>
                 <label htmlFor="media-alt" className="block text-xs font-semibold text-[#17231E]">
-                  Accessible Alt Text *
+                  Photo Description (for accessibility)
                 </label>
                 <input
                   id="media-alt"
                   type="text"
-                  required
                   value={altText}
                   onChange={(e) => setAltText(e.target.value)}
                   placeholder="e.g. Front entrance of UAT Central Library"
@@ -578,47 +673,52 @@ export function AdminMediaPage() {
                     htmlFor="media-caption"
                     className="block text-xs font-semibold text-[#17231E]"
                   >
-                    Caption
+                    Caption (optional)
                   </label>
                   <input
                     id="media-caption"
                     type="text"
                     value={caption}
                     onChange={(e) => setCaption(e.target.value)}
-                    placeholder="Optional caption"
+                    placeholder="Short note"
                     className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={source}
-                  onChange={(e) => setSource(e.target.value)}
-                  placeholder="Photographer / source"
-                  aria-label="Photographer or source"
-                  className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
-                />
-                <input
-                  type="text"
-                  value={authorization}
-                  onChange={(e) => setAuthorization(e.target.value)}
-                  placeholder="Authorization note"
-                  aria-label="Usage authorization"
-                  className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
-                />
-              </div>
+              <details className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
+                <summary className="cursor-pointer text-xs font-semibold text-[#17231E]">
+                  Optional credit &amp; permission notes
+                </summary>
+                <div className="mt-3 grid grid-cols-1 gap-2">
+                  <input
+                    type="text"
+                    value={source}
+                    onChange={(e) => setSource(e.target.value)}
+                    placeholder="Photographer / source"
+                    aria-label="Photographer or source"
+                    className="min-h-[38px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={authorization}
+                    onChange={(e) => setAuthorization(e.target.value)}
+                    placeholder="Authorization note"
+                    aria-label="Usage authorization"
+                    className="min-h-[38px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs"
+                  />
+                </div>
+              </details>
 
               <Button
                 type="submit"
                 variant="primary"
                 size="md"
                 className="w-full"
-                disabled={uploading || locations.length === 0}
+                disabled={uploading || locations.length === 0 || !file}
               >
                 <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>{uploading ? 'Processing & Uploading...' : 'Upload Draft Photo'}</span>
+                <span>{uploading ? 'Saving Photo...' : 'Upload Draft Photo'}</span>
               </Button>
             </form>
           </div>
@@ -626,16 +726,16 @@ export function AdminMediaPage() {
           <div className="lg:col-span-8 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4">
               <p className="text-sm font-bold text-[#17231E]">
-                Location Media Library ({filteredPhotos.length})
+                Campus Place Library ({filteredPhotos.length})
               </p>
               <div className="flex flex-wrap gap-2">
                 <select
                   value={filterLocationId}
                   onChange={(e) => setFilterLocationId(e.target.value)}
-                  aria-label="Filter photos by location"
+                  aria-label="Filter photos by place"
                   className="min-h-[38px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
                 >
-                  <option value="all">All Locations</option>
+                  <option value="all">All Places</option>
                   {locations.map((l) => (
                     <option key={l.id} value={l.id}>
                       {l.name}
@@ -691,7 +791,7 @@ export function AdminMediaPage() {
                         </p>
                         <p className="mt-1 text-xs text-[#61736B]">
                           {photo.photo_type} · {photo.publication_status}
-                          {photo.is_primary ? ' · Primary' : ''}
+                          {photo.is_primary ? ' · Main photo' : ''}
                         </p>
                       </div>
 
@@ -700,10 +800,10 @@ export function AdminMediaPage() {
                           <button
                             type="button"
                             onClick={() => void handleSetPrimary(photo)}
-                            className="inline-flex items-center gap-1 font-medium text-[#205A3E] hover:underline cursor-pointer"
+                            className="inline-flex min-h-[34px] items-center gap-1 font-medium text-[#205A3E] hover:underline cursor-pointer"
                           >
                             <Star className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>Set Primary</span>
+                            <span>Set Main Photo</span>
                           </button>
                         ) : null}
 
@@ -711,7 +811,7 @@ export function AdminMediaPage() {
                           <button
                             type="button"
                             onClick={() => void handlePublish(photo)}
-                            className="inline-flex items-center gap-1 font-semibold text-[#39865F] hover:underline cursor-pointer"
+                            className="inline-flex min-h-[34px] items-center gap-1 font-semibold text-[#39865F] hover:underline cursor-pointer"
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                             <span>Publish</span>
@@ -721,7 +821,7 @@ export function AdminMediaPage() {
                         <button
                           type="button"
                           onClick={() => void handleDelete(photo)}
-                          className="inline-flex items-center gap-1 font-medium text-[#ED2637] hover:underline cursor-pointer ml-auto"
+                          className="inline-flex min-h-[34px] items-center gap-1 font-medium text-[#ED2637] hover:underline cursor-pointer ml-auto"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Delete</span>
@@ -738,30 +838,35 @@ export function AdminMediaPage() {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-4">
             <form
+              ref={siteEditorRef}
               onSubmit={handleSiteMediaSubmit}
               className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)] space-y-4"
             >
               <div className="flex items-center gap-2">
                 <ImageIcon className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
                 <h2 className="text-base font-bold text-[#17231E]">
-                  Manage Landing &amp; Showcase Slot
+                  Edit Website Image Slot
                 </h2>
               </div>
 
               <p className="text-xs text-[#43554D] leading-relaxed">
-                Upload verified UAT images for public website hero and showcase frames. Drafts stay
-                private until published by a Reviewer or Super Administrator.
+                Choose a slot below or tap <strong>Upload Image</strong> /{' '}
+                <strong>Replace Image</strong> on any card to pick a photo directly from your
+                device.
               </p>
 
               <div>
                 <label htmlFor="site-slot" className="block text-xs font-semibold text-[#17231E]">
-                  Website Visual Slot *
+                  Website Image Slot *
                 </label>
                 <select
                   id="site-slot"
                   value={slotKey}
-                  onChange={(e) => handleSelectSlot(e.target.value)}
-                  className="mt-1.5 min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
+                  onChange={(e) => {
+                    setSiteFile(null);
+                    populateSlotForm(e.target.value);
+                  }}
+                  className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
                 >
                   {LANDING_SLOT_OPTIONS.map((opt) => (
                     <option key={opt.slotKey} value={opt.slotKey}>
@@ -769,22 +874,25 @@ export function AdminMediaPage() {
                     </option>
                   ))}
                 </select>
+                <p className="mt-1 text-[11px] text-[#61736B]">
+                  {selectedSlotMeta.friendlyPurpose}
+                </p>
               </div>
 
-              <div>
-                <label htmlFor="site-file" className="block text-xs font-semibold text-[#17231E]">
-                  {editingAssetId
-                    ? 'Replace Image File (optional if updating text only)'
-                    : 'Image File (JPEG, PNG, or WebP, max 5 MB) *'}
-                </label>
-                <input
-                  id="site-file"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => setSiteFile(e.target.files?.[0] ?? null)}
-                  className="mt-1.5 block w-full text-xs text-[#43554D]"
-                />
-              </div>
+              <PhotoPickerField
+                label={
+                  editingAssetId
+                    ? 'Replace Image (optional if only editing text)'
+                    : 'Choose Website Image (JPEG, PNG, or WebP, max 5 MB) *'
+                }
+                helperText="Select from your device gallery or take a photo. Preview updates immediately."
+                file={siteFile}
+                onFileChange={setSiteFile}
+                existingPreviewUrl={currentSlotAsset?.previewUrl ?? null}
+                disabled={uploading}
+                galleryInputId="site-file-gallery"
+                cameraInputId="site-file-camera"
+              />
 
               <div>
                 <label htmlFor="site-title" className="block text-xs font-semibold text-[#17231E]">
@@ -818,7 +926,7 @@ export function AdminMediaPage() {
 
               <div>
                 <label htmlFor="site-alt" className="block text-xs font-semibold text-[#17231E]">
-                  Accessible Alt Text *
+                  Accessible Image Description *
                 </label>
                 <input
                   id="site-alt"
@@ -830,63 +938,103 @@ export function AdminMediaPage() {
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                <input
-                  type="text"
-                  value={siteSource}
-                  onChange={(e) => setSiteSource(e.target.value)}
-                  placeholder="Source / credit"
-                  aria-label="Photographer or source"
-                  className="col-span-2 min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
-                />
-                <input
-                  type="number"
-                  value={siteOrder}
-                  onChange={(e) => setSiteOrder(e.target.value)}
-                  placeholder="Order"
-                  aria-label="Display order"
-                  className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
-                />
+              <details className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
+                <summary className="cursor-pointer text-xs font-semibold text-[#17231E]">
+                  Optional credit, order &amp; authorization
+                </summary>
+                <div className="mt-3 space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      value={siteSource}
+                      onChange={(e) => setSiteSource(e.target.value)}
+                      placeholder="Source / credit"
+                      aria-label="Photographer or source"
+                      className="col-span-2 min-h-[38px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs"
+                    />
+                    <input
+                      type="number"
+                      value={siteOrder}
+                      onChange={(e) => setSiteOrder(e.target.value)}
+                      placeholder="Order"
+                      aria-label="Display order"
+                      className="min-h-[38px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    value={siteAuthNote}
+                    onChange={(e) => setSiteAuthNote(e.target.value)}
+                    placeholder="Institutional authorization note"
+                    aria-label="Authorization note"
+                    className="min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs"
+                  />
+                </div>
+              </details>
+
+              <div className="space-y-2">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  className="w-full"
+                  disabled={uploading || (!siteFile && !editingAssetId)}
+                >
+                  <Upload className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {uploading
+                      ? 'Saving...'
+                      : siteFile
+                        ? 'Upload Draft Image'
+                        : editingAssetId
+                          ? 'Save Caption & Details'
+                          : 'Choose an Image Above First'}
+                  </span>
+                </Button>
+
+                {canPublish && siteFile ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    className="w-full"
+                    disabled={uploading}
+                    onClick={() => void submitSiteMedia(true)}
+                  >
+                    <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                    <span>Upload &amp; Publish to Website</span>
+                  </Button>
+                ) : null}
               </div>
-
-              <input
-                type="text"
-                value={siteAuthNote}
-                onChange={(e) => setSiteAuthNote(e.target.value)}
-                placeholder="Institutional / copyright authorization note"
-                aria-label="Authorization note"
-                className="min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-xs"
-              />
-
-              <Button
-                type="submit"
-                variant="primary"
-                size="md"
-                className="w-full"
-                disabled={uploading}
-              >
-                <Upload className="h-4 w-4" aria-hidden="true" />
-                <span>
-                  {uploading
-                    ? 'Saving...'
-                    : siteFile
-                      ? 'Upload Draft Landing Visual'
-                      : editingAssetId
-                        ? 'Save Slot Caption & Details'
-                        : 'Upload Draft Visual'}
-                </span>
-              </Button>
             </form>
           </div>
 
           <div className="lg:col-span-8 grid grid-cols-1 gap-4 sm:grid-cols-2">
             {LANDING_SLOT_OPTIONS.map((slot) => {
               const existing = siteAssetsBySlot.get(slot.slotKey);
+              const isSelectedForEditing = slotKey === slot.slotKey;
+
               return (
                 <article
                   key={slot.slotKey}
-                  className="overflow-hidden rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white shadow-[var(--shadow-card)] flex flex-col"
+                  className={`overflow-hidden rounded-[var(--radius-card)] border bg-white shadow-[var(--shadow-card)] flex flex-col ${
+                    isSelectedForEditing
+                      ? 'border-[#205A3E] ring-1 ring-[#205A3E]/30'
+                      : 'border-[#DCE5DF]'
+                  }`}
                 >
+                  {/* Synchronously wired hidden file input for this slot card */}
+                  <input
+                    ref={(el) => {
+                      slotFileInputsRef.current[slot.slotKey] = el;
+                    }}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp,.heic,.heif"
+                    aria-label={`Choose image file for ${slot.label}`}
+                    onChange={(e) => handleCardFileChange(slot.slotKey, e)}
+                    className="sr-only"
+                  />
+
                   {existing?.previewUrl ? (
                     <img
                       src={existing.previewUrl}
@@ -901,7 +1049,7 @@ export function AdminMediaPage() {
                         {slot.defaultTitle}
                       </p>
                       <p className="mt-0.5 text-[11px] text-[#61736B]">
-                        No uploaded image yet (fallback placeholder active)
+                        No custom image yet (default card shown on site)
                       </p>
                     </div>
                   )}
@@ -917,7 +1065,12 @@ export function AdminMediaPage() {
                       </p>
                       {existing ? (
                         <p className="mt-1.5 text-[11px] text-[#61736B]">
-                          Status: {existing.publication_status} · Bucket: {existing.storage_bucket}
+                          Status:{' '}
+                          <strong className="text-[#17231E]">
+                            {existing.publication_status === 'published'
+                              ? 'Live on website'
+                              : 'Saved as draft'}
+                          </strong>
                           {slot.slotKey === 'universityCrest'
                             ? existing.is_authorized
                               ? ' · Authorized'
@@ -927,20 +1080,36 @@ export function AdminMediaPage() {
                       ) : null}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2.5 border-t border-[#DCE5DF] pt-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[#DCE5DF] pt-3 text-xs">
                       <button
                         type="button"
-                        onClick={() => handleSelectSlot(slot.slotKey)}
-                        className="font-semibold text-[#205A3E] hover:underline cursor-pointer"
+                        onClick={() => handleCardPickImage(slot.slotKey)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#205A3E] bg-[#E6EFE9] px-3 py-1.5 font-semibold text-[#205A3E] hover:bg-[#DCEAE1] cursor-pointer"
                       >
-                        {existing ? 'Edit / Replace' : 'Select to Upload'}
+                        <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{existing ? 'Replace Image' : 'Upload Image'}</span>
                       </button>
+
+                      {existing ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSiteFile(null);
+                            populateSlotForm(slot.slotKey);
+                            scrollToEditor();
+                          }}
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-[var(--radius-control)] border border-[#DCE5DF] px-2.5 py-1.5 font-medium text-[#17231E] hover:bg-[#F3F7F4] cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Edit Text</span>
+                        </button>
+                      ) : null}
 
                       {existing && canPublish && slot.slotKey === 'universityCrest' ? (
                         <button
                           type="button"
                           onClick={() => void handleToggleCrestAuth(existing)}
-                          className="inline-flex items-center gap-1 font-medium text-[#205A3E] hover:underline cursor-pointer"
+                          className="inline-flex min-h-[36px] items-center gap-1 font-medium text-[#205A3E] hover:underline cursor-pointer"
                         >
                           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{existing.is_authorized ? 'Revoke Auth' : 'Authorize Crest'}</span>
@@ -951,7 +1120,7 @@ export function AdminMediaPage() {
                         <button
                           type="button"
                           onClick={() => void handlePublishSiteAsset(existing)}
-                          className="inline-flex items-center gap-1 font-semibold text-[#39865F] hover:underline cursor-pointer"
+                          className="inline-flex min-h-[36px] items-center gap-1 font-semibold text-[#39865F] hover:underline cursor-pointer"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Publish</span>
@@ -962,7 +1131,7 @@ export function AdminMediaPage() {
                         <button
                           type="button"
                           onClick={() => void handleUnpublishSiteAsset(existing)}
-                          className="inline-flex items-center gap-1 font-medium text-[#43554D] hover:underline cursor-pointer"
+                          className="inline-flex min-h-[36px] items-center gap-1 font-medium text-[#43554D] hover:underline cursor-pointer"
                         >
                           <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Unpublish</span>
@@ -973,7 +1142,7 @@ export function AdminMediaPage() {
                         <button
                           type="button"
                           onClick={() => void handleDeleteSiteAsset(existing)}
-                          className="inline-flex items-center gap-1 font-medium text-[#ED2637] hover:underline cursor-pointer ml-auto"
+                          className="inline-flex min-h-[36px] items-center gap-1 font-medium text-[#ED2637] hover:underline cursor-pointer ml-auto"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>Delete</span>
@@ -990,4 +1159,3 @@ export function AdminMediaPage() {
     </AdminLayout>
   );
 }
-

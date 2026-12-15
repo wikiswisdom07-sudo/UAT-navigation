@@ -14,6 +14,7 @@ import { AdminFacultiesPage } from './pages/admin/AdminFacultiesPage';
 import { AdminFieldMappingHubPage } from './pages/admin/AdminFieldMappingHubPage';
 import { AdminFieldSurveyHistoryPage } from './pages/admin/AdminFieldSurveyHistoryPage';
 import { AdminFieldSurveyRecorderPage } from './pages/admin/AdminFieldSurveyRecorderPage';
+import { AdminHelpPage } from './pages/admin/AdminHelpPage';
 import { AdminLocationFormPage } from './pages/admin/AdminLocationFormPage';
 import { AdminLocationsPage } from './pages/admin/AdminLocationsPage';
 import { AdminLoginPage } from './pages/admin/AdminLoginPage';
@@ -232,6 +233,14 @@ export default function App() {
             element={
               <RequireAdminAuth>
                 <AdminSettingsPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/help"
+            element={
+              <RequireAdminAuth>
+                <AdminHelpPage />
               </RequireAdminAuth>
             }
           />

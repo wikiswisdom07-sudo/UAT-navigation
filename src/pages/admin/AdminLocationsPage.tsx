@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Archive, CheckCircle2, Edit3, List, Map as MapIcon, Plus, Search } from 'lucide-react';
+import {
+  Archive,
+  Camera,
+  CheckCircle2,
+  Compass,
+  Edit3,
+  List,
+  Map as MapIcon,
+  Plus,
+  Search,
+} from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { CampusMapProviderCanvas } from '../../components/map/CampusMapProviderCanvas';
 import { Button } from '../../components/ui/Button';
@@ -12,18 +22,87 @@ import {
 import { getPublishValidationErrors } from '../../lib/validation/locationValidation';
 import type { Database } from '../../lib/supabase/schema.types';
 
+type CampusRow = Database['public']['Tables']['campuses']['Row'];
 type LocationRow = Database['public']['Tables']['campus_locations']['Row'];
 type CategoryRow = Database['public']['Tables']['location_categories']['Row'];
 type FacultyRow = Database['public']['Tables']['faculties']['Row'];
 type DepartmentRow = Database['public']['Tables']['departments']['Row'];
 
-const PAGE_SIZE = 10;
+const PAGE_SIZE = 12;
+
+type SimpleCategoryTab =
+  | 'all'
+  | 'faculties'
+  | 'departments'
+  | 'lecture_halls'
+  | 'offices'
+  | 'services'
+  | 'other';
+
+const SIMPLE_CATEGORY_TABS: Array<{ id: SimpleCategoryTab; label: string }> = [
+  { id: 'all', label: 'All Places' },
+  { id: 'faculties', label: 'Faculties' },
+  { id: 'departments', label: 'Departments' },
+  { id: 'lecture_halls', label: 'Lecture Halls' },
+  { id: 'offices', label: 'Offices' },
+  { id: 'services', label: 'Campus Services' },
+  { id: 'other', label: 'Other Places' },
+];
+
+function classifySimpleCategory(categoryName: string, loc: LocationRow): SimpleCategoryTab {
+  const lower = categoryName.toLowerCase();
+  if (lower.includes('facult')) return 'faculties';
+  if (lower.includes('depart')) return 'departments';
+  if (lower.includes('lecture') || lower.includes('hall') || lower.includes('class') || lower.includes('lab')) {
+    return 'lecture_halls';
+  }
+  if (lower.includes('office') || lower.includes('admin') || lower.includes('senate') || lower.includes('registry')) {
+    return 'offices';
+  }
+  if (
+    lower.includes('service') ||
+    lower.includes('health') ||
+    lower.includes('clinic') ||
+    lower.includes('library') ||
+    lower.includes('hostel') ||
+    lower.includes('bank') ||
+    lower.includes('cafeteria') ||
+    lower.includes('sport') ||
+    lower.includes('security') ||
+    lower.includes('gate')
+  ) {
+    return 'services';
+  }
+  if (loc.department_id) return 'departments';
+  if (loc.faculty_id) return 'faculties';
+  return 'other';
+}
+
+function getFriendlyStatus(loc: LocationRow): {
+  label: string;
+  toneClass: string;
+} {
+  if (loc.publication_status === 'archived') {
+    return { label: 'Archived', toneClass: 'border-[#DCE5DF] bg-[#F3F7F4] text-[#61736B]' };
+  }
+  if (loc.publication_status === 'published') {
+    return { label: 'Published', toneClass: 'border-[#39865F]/40 bg-[#E6EFE9] text-[#205A3E]' };
+  }
+  if (loc.latitude === null && loc.longitude === null && !loc.parent_location_id) {
+    return { label: 'Needs location', toneClass: 'border-[#ED2637]/30 bg-[#FDECEE] text-[#ED2637]' };
+  }
+  if (loc.verification_status === 'pending_review' || loc.verification_status === 'verified') {
+    return { label: 'Ready for review', toneClass: 'border-[#C3D2C8] bg-[#F3F7F4] text-[#17231E]' };
+  }
+  return { label: 'Location captured', toneClass: 'border-[#C3D2C8] bg-[#F3F7F4] text-[#17231E]' };
+}
 
 export function AdminLocationsPage() {
   const { membership, user } = useAdminAuth();
   const canPublish =
     membership?.role === 'super_admin' || membership?.role === 'reviewer';
 
+  const [campuses, setCampuses] = useState<CampusRow[]>([]);
   const [locations, setLocations] = useState<LocationRow[]>([]);
   const [categories, setCategories] = useState<CategoryRow[]>([]);
   const [faculties, setFaculties] = useState<FacultyRow[]>([]);
@@ -33,12 +112,12 @@ export function AdminLocationsPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
+  const [simpleTab, setSimpleTab] = useState<SimpleCategoryTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [facultyFilter, setFacultyFilter] = useState('all');
   const [departmentFilter, setDepartmentFilter] = useState('all');
   const [pubFilter, setPubFilter] = useState('all');
-  const [verFilter, setVerFilter] = useState('all');
   const [page, setPage] = useState(1);
 
   const loadData = async () => {
@@ -46,12 +125,13 @@ export function AdminLocationsPage() {
     setError(null);
     try {
       const ref = await fetchAdminReferenceData();
+      setCampuses(ref.campuses);
       setLocations(ref.locations);
       setCategories(ref.categories);
       setFaculties(ref.faculties);
       setDepartments(ref.departments);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load locations.');
+      setError(err instanceof Error ? err.message : 'Failed to load campus places.');
     } finally {
       setLoading(false);
     }
@@ -69,15 +149,22 @@ export function AdminLocationsPage() {
     () => new Map(faculties.map((f) => [f.id, f.name])),
     [faculties],
   );
+  const locationNameMap = useMemo(
+    () => new Map(locations.map((l) => [l.id, l.name])),
+    [locations],
+  );
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return locations.filter((loc) => {
+      const catName = categoryMap.get(loc.category_id) ?? '';
+      if (simpleTab !== 'all' && classifySimpleCategory(catName, loc) !== simpleTab) {
+        return false;
+      }
       if (categoryFilter !== 'all' && loc.category_id !== categoryFilter) return false;
       if (facultyFilter !== 'all' && loc.faculty_id !== facultyFilter) return false;
       if (departmentFilter !== 'all' && loc.department_id !== departmentFilter) return false;
       if (pubFilter !== 'all' && loc.publication_status !== pubFilter) return false;
-      if (verFilter !== 'all' && loc.verification_status !== verFilter) return false;
       if (!q) return true;
       return (
         loc.name.toLowerCase().includes(q) ||
@@ -87,12 +174,13 @@ export function AdminLocationsPage() {
     });
   }, [
     locations,
+    categoryMap,
+    simpleTab,
     searchQuery,
     categoryFilter,
     facultyFilter,
     departmentFilter,
     pubFilter,
-    verFilter,
   ]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -100,7 +188,7 @@ export function AdminLocationsPage() {
 
   useEffect(() => {
     setPage(1);
-  }, [searchQuery, categoryFilter, facultyFilter, departmentFilter, pubFilter, verFilter]);
+  }, [simpleTab, searchQuery, categoryFilter, facultyFilter, departmentFilter, pubFilter]);
 
   const handleArchive = async (loc: LocationRow) => {
     if (!user) return;
@@ -139,7 +227,7 @@ export function AdminLocationsPage() {
       setNotice(`Archived "${loc.name}".`);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not archive location.');
+      setError(err instanceof Error ? err.message : 'Could not archive place.');
     }
   };
 
@@ -155,7 +243,7 @@ export function AdminLocationsPage() {
       latitude: loc.latitude,
       longitude: loc.longitude,
       parentLocationId: loc.parent_location_id,
-      verificationStatus: loc.verification_status,
+      verificationStatus: 'verified',
     });
 
     if (validationErrors.length > 0) {
@@ -187,13 +275,13 @@ export function AdminLocationsPage() {
           survey_accuracy_meters: loc.survey_accuracy_meters,
           collection_method: loc.collection_method,
           coordinate_provenance: loc.coordinate_provenance,
-          verification_status: loc.verification_status,
+          verification_status: 'verified',
           verification_notes: loc.verification_notes,
           publication_status: 'published',
         },
         user.id,
       );
-      setNotice(`Published "${loc.name}" to the public directory.`);
+      setNotice(`Published "${loc.name}" so students and visitors can see it on the map.`);
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Publication failed.');
@@ -210,41 +298,76 @@ export function AdminLocationsPage() {
       isDraft: l.publication_status !== 'published',
     }));
 
+  const verifiedCenter = useMemo(() => {
+    const c = campuses[0];
+    if (c && c.center_lat !== null && c.center_lng !== null) {
+      return { lat: c.center_lat, lng: c.center_lng };
+    }
+    return null;
+  }, [campuses]);
+
   return (
     <AdminLayout
-      title="Campus Locations"
-      subtitle="Search, filter, edit, verify, and archive campus buildings and facilities"
+      title="Campus Places"
+      subtitle="Manage buildings, faculties, departments, and offices across Toru-Orua"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white p-1">
           <button
             type="button"
             onClick={() => setViewMode('list')}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer ${
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-md px-3.5 text-xs font-medium cursor-pointer ${
               viewMode === 'list' ? 'bg-[#205A3E] text-white' : 'text-[#43554D]'
             }`}
           >
-            <List className="h-3.5 w-3.5" />
+            <List className="h-3.5 w-3.5" aria-hidden="true" />
             <span>List View</span>
           </button>
           <button
             type="button"
             onClick={() => setViewMode('map')}
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-md px-3 text-xs font-medium cursor-pointer ${
+            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-md px-3.5 text-xs font-medium cursor-pointer ${
               viewMode === 'map' ? 'bg-[#205A3E] text-white' : 'text-[#43554D]'
             }`}
           >
-            <MapIcon className="h-3.5 w-3.5" />
+            <MapIcon className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Map View</span>
           </button>
         </div>
 
-        <Link to="/admin-nav/locations/new">
-          <Button variant="primary" size="sm">
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            <span>Add Location</span>
-          </Button>
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to="/admin-nav/field-mapping/new"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#205A3E] bg-[#E6EFE9] px-3.5 py-2 text-xs font-semibold text-[#205A3E] hover:bg-[#DCEAE1]"
+          >
+            <Compass className="h-4 w-4" aria-hidden="true" />
+            <span>Map Outdoors</span>
+          </Link>
+          <Link to="/admin-nav/locations/new">
+            <Button variant="primary" size="sm" className="min-h-[42px]">
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>Add Place</span>
+            </Button>
+          </Link>
+        </div>
+      </div>
+
+      {/* Simple Category Tabs */}
+      <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-1">
+        {SIMPLE_CATEGORY_TABS.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSimpleTab(tab.id)}
+            className={`min-h-[38px] shrink-0 rounded-[var(--radius-control)] px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+              simpleTab === tab.id
+                ? 'bg-[#205A3E] text-white'
+                : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
 
       {error ? (
@@ -259,16 +382,16 @@ export function AdminLocationsPage() {
         </div>
       ) : null}
 
-      {/* Filter Bar */}
-      <div className="mt-5 grid grid-cols-1 gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 sm:grid-cols-2 lg:grid-cols-6">
+      {/* Search & Filters */}
+      <div className="mt-4 grid grid-cols-1 gap-3 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="relative lg:col-span-2">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#61736B]" />
           <input
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search name, slug, alt names..."
-            className="min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] pl-9 pr-3 text-xs focus:border-[#205A3E] focus:outline-none"
+            placeholder="Search place name or short code..."
+            className="min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] pl-9 pr-3 text-xs focus:border-[#205A3E] focus:outline-none"
           />
         </div>
 
@@ -276,7 +399,7 @@ export function AdminLocationsPage() {
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}
           aria-label="Filter by category"
-          className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
+          className="min-h-[42px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
         >
           <option value="all">All Categories</option>
           {categories.map((c) => (
@@ -290,7 +413,7 @@ export function AdminLocationsPage() {
           value={facultyFilter}
           onChange={(e) => setFacultyFilter(e.target.value)}
           aria-label="Filter by faculty"
-          className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
+          className="min-h-[42px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
         >
           <option value="all">All Faculties</option>
           {faculties.map((f) => (
@@ -300,57 +423,45 @@ export function AdminLocationsPage() {
           ))}
         </select>
 
-        <select
-          value={departmentFilter}
-          onChange={(e) => setDepartmentFilter(e.target.value)}
-          aria-label="Filter by department"
-          className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2.5 text-xs"
-        >
-          <option value="all">All Departments</option>
-          {departments.map((d) => (
-            <option key={d.id} value={d.id}>
-              {d.name}
-            </option>
-          ))}
-        </select>
-
         <div className="grid grid-cols-2 gap-2">
+          <select
+            value={departmentFilter}
+            onChange={(e) => setDepartmentFilter(e.target.value)}
+            aria-label="Filter by department"
+            className="min-h-[42px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2 text-xs"
+          >
+            <option value="all">All Depts</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+
           <select
             value={pubFilter}
             onChange={(e) => setPubFilter(e.target.value)}
             aria-label="Filter by publication status"
-            className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2 text-xs"
+            className="min-h-[42px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2 text-xs"
           >
-            <option value="all">All Pub</option>
+            <option value="all">All Status</option>
             <option value="draft">Draft</option>
             <option value="published">Published</option>
             <option value="archived">Archived</option>
-          </select>
-
-          <select
-            value={verFilter}
-            onChange={(e) => setVerFilter(e.target.value)}
-            aria-label="Filter by verification status"
-            className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2 text-xs"
-          >
-            <option value="all">All Verif</option>
-            <option value="unverified">Unverified</option>
-            <option value="pending_review">Pending</option>
-            <option value="verified">Verified</option>
-            <option value="needs_correction">Needs Fix</option>
           </select>
         </div>
       </div>
 
       {loading ? (
         <div className="mt-6 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-8 text-center text-sm text-[#61736B]">
-          Loading campus locations...
+          Loading campus places...
         </div>
       ) : viewMode === 'map' ? (
         <div className="mt-6">
           <CampusMapProviderCanvas
-            verifiedCenter={null}
+            verifiedCenter={verifiedCenter}
             markers={mapMarkers}
+            fitCoords={mapMarkers.length > 0 ? mapMarkers : null}
             heightClassName="h-[480px]"
           />
         </div>
@@ -360,81 +471,104 @@ export function AdminLocationsPage() {
             <table className="w-full text-left text-sm">
               <thead className="border-b border-[#DCE5DF] bg-[#F3F7F4] text-xs font-semibold text-[#43554D]">
                 <tr>
-                  <th className="px-4 py-3">Location</th>
+                  <th className="px-4 py-3">Place</th>
                   <th className="px-4 py-3">Category</th>
-                  <th className="px-4 py-3">Coordinates</th>
-                  <th className="px-4 py-3">Verification</th>
-                  <th className="px-4 py-3">Publication</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">Quick Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#DCE5DF]">
                 {paginated.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-sm text-[#61736B]">
-                      No locations match your filters.
+                    <td colSpan={4} className="px-4 py-8 text-center text-sm text-[#61736B]">
+                      No places match your filters. Try clearing your search or adding a new place.
                     </td>
                   </tr>
                 ) : (
-                  paginated.map((loc) => (
-                    <tr key={loc.id} className="hover:bg-[#F3F7F4]/50">
-                      <td className="px-4 py-3">
-                        <p className="font-semibold text-[#17231E]">{loc.name}</p>
-                        <p className="text-xs text-[#61736B]">
-                          {loc.faculty_id ? facultyMap.get(loc.faculty_id) : 'General Campus'}
-                        </p>
-                      </td>
-                      <td className="px-4 py-3 text-xs text-[#43554D]">
-                        {categoryMap.get(loc.category_id) ?? '—'}
-                      </td>
-                      <td className="px-4 py-3 text-xs tabular-nums text-[#43554D]">
-                        {loc.latitude !== null && loc.longitude !== null
-                          ? `${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}`
-                          : loc.parent_location_id
-                            ? 'Inherited (Indoor)'
-                            : 'Not set'}
-                      </td>
-                      <td className="px-4 py-3 text-xs font-medium text-[#17231E]">
-                        {loc.verification_status}
-                      </td>
-                      <td className="px-4 py-3 text-xs font-medium text-[#205A3E]">
-                        {loc.publication_status}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          <Link
-                            to={`/admin-nav/locations/${loc.id}`}
-                            className="inline-flex items-center gap-1 rounded-md border border-[#DCE5DF] px-2.5 py-1.5 text-xs font-medium text-[#17231E] hover:border-[#205A3E]"
+                  paginated.map((loc) => {
+                    const status = getFriendlyStatus(loc);
+                    const hasLocation =
+                      (loc.latitude !== null && loc.longitude !== null) ||
+                      Boolean(loc.parent_location_id);
+                    const parentName = loc.parent_location_id
+                      ? locationNameMap.get(loc.parent_location_id)
+                      : null;
+
+                    return (
+                      <tr key={loc.id} className="hover:bg-[#F3F7F4]/50">
+                        <td className="px-4 py-3">
+                          <p className="font-semibold text-[#17231E]">{loc.name}</p>
+                          <p className="text-xs text-[#61736B]">
+                            {loc.faculty_id ? facultyMap.get(loc.faculty_id) : 'General Campus'}
+                            {parentName ? ` · Inside ${parentName}` : ''}
+                            {loc.floor_info ? ` · ${loc.floor_info}` : ''}
+                            {loc.room_number ? ` · Room ${loc.room_number}` : ''}
+                          </p>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-[#43554D]">
+                          {categoryMap.get(loc.category_id) ?? '—'}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold ${status.toneClass}`}
                           >
-                            <Edit3 className="h-3.5 w-3.5" />
-                            <span>Edit</span>
-                          </Link>
-
-                          {canPublish && loc.publication_status !== 'published' ? (
-                            <button
-                              type="button"
-                              onClick={() => void handleQuickPublish(loc)}
-                              className="inline-flex items-center gap-1 rounded-md bg-[#205A3E] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#184730] cursor-pointer"
+                            {status.label}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <Link
+                              to={`/admin-nav/locations/${loc.id}`}
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-[#DCE5DF] px-2.5 py-1.5 text-xs font-medium text-[#17231E] hover:border-[#205A3E]"
                             >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>Publish</span>
-                            </button>
-                          ) : null}
+                              <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Edit</span>
+                            </Link>
 
-                          {loc.publication_status !== 'archived' ? (
-                            <button
-                              type="button"
-                              onClick={() => void handleArchive(loc)}
-                              className="inline-flex items-center gap-1 rounded-md border border-[#DCE5DF] px-2.5 py-1.5 text-xs font-medium text-[#43554D] hover:border-[#ED2637] hover:text-[#ED2637] cursor-pointer"
+                            <Link
+                              to={`/admin-nav/field-mapping/new?locationId=${loc.id}`}
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-[#39865F]/40 bg-[#E6EFE9] px-2.5 py-1.5 text-xs font-medium text-[#205A3E] hover:bg-[#DCEAE1]"
                             >
-                              <Archive className="h-3.5 w-3.5" />
-                              <span>Archive</span>
-                            </button>
-                          ) : null}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                              <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>{hasLocation ? 'Remap' : 'Capture Location'}</span>
+                            </Link>
+
+                            <Link
+                              to={`/admin-nav/locations/${loc.id}#photos`}
+                              className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-[#DCE5DF] px-2.5 py-1.5 text-xs font-medium text-[#17231E] hover:border-[#205A3E]"
+                            >
+                              <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Add Photo</span>
+                            </Link>
+
+                            {canPublish &&
+                            loc.publication_status !== 'published' &&
+                            hasLocation ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickPublish(loc)}
+                                className="inline-flex min-h-[38px] items-center gap-1 rounded-md bg-[#205A3E] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#184730] cursor-pointer"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Publish</span>
+                              </button>
+                            ) : null}
+
+                            {loc.publication_status !== 'archived' ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleArchive(loc)}
+                                className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-[#DCE5DF] px-2.5 py-1.5 text-xs font-medium text-[#43554D] hover:border-[#ED2637] hover:text-[#ED2637] cursor-pointer"
+                              >
+                                <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>Archive</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -443,14 +577,14 @@ export function AdminLocationsPage() {
           {totalPages > 1 ? (
             <div className="flex items-center justify-between border-t border-[#DCE5DF] px-4 py-3 text-xs text-[#43554D]">
               <span>
-                Page {page} of {totalPages} ({filtered.length} total)
+                Page {page} of {totalPages} ({filtered.length} places)
               </span>
               <div className="flex gap-2">
                 <button
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="rounded-md border border-[#DCE5DF] px-3 py-1 disabled:opacity-40 cursor-pointer"
+                  className="min-h-[36px] rounded-md border border-[#DCE5DF] px-3 py-1 disabled:opacity-40 cursor-pointer"
                 >
                   Previous
                 </button>
@@ -458,7 +592,7 @@ export function AdminLocationsPage() {
                   type="button"
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="rounded-md border border-[#DCE5DF] px-3 py-1 disabled:opacity-40 cursor-pointer"
+                  className="min-h-[36px] rounded-md border border-[#DCE5DF] px-3 py-1 disabled:opacity-40 cursor-pointer"
                 >
                   Next
                 </button>

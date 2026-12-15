@@ -65,6 +65,37 @@ export function AdminSettingsPage() {
   // Non-secret Integration Diagnostics
   const [diagnostics, setDiagnostics] = useState<SupabaseDiagnosticsResult | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [gpsPreviewBusy, setGpsPreviewBusy] = useState(false);
+
+  const handlePreviewCampusCenterFromGps = () => {
+    if (!isSuperAdmin) return;
+    setError(null);
+    setNotice(null);
+    if (!('geolocation' in navigator)) {
+      setError('Location services are not available in this browser.');
+      return;
+    }
+    setGpsPreviewBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        setGpsPreviewBusy(false);
+        setCenterLatInput(position.coords.latitude.toFixed(7));
+        setCenterLngInput(position.coords.longitude.toFixed(7));
+        setNotice(
+          `Campus center preview filled from your GPS (±${Math.round(
+            position.coords.accuracy,
+          )} m). Review and click Save Settings only if you are standing on the Toru-Orua campus.`,
+        );
+      },
+      (geoErr) => {
+        setGpsPreviewBusy(false);
+        setError(
+          `Could not read your device location (${geoErr.message}). Move outdoors or enter coordinates manually.`,
+        );
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 },
+    );
+  };
 
   const runDiagnostics = useCallback(async () => {
     setDiagBusy(true);
@@ -372,6 +403,22 @@ export function AdminSettingsPage() {
                   className="mt-1.5 min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm tabular-nums disabled:bg-[#F3F7F4]"
                 />
               </div>
+
+              {isSuperAdmin ? (
+                <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
+                  <p className="text-xs text-[#43554D]">
+                    Standing on the Toru-Orua campus? Preview your current GPS coordinates here before clicking Save Settings.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={gpsPreviewBusy}
+                    onClick={handlePreviewCampusCenterFromGps}
+                    className="min-h-[38px] rounded-[var(--radius-control)] border border-[#205A3E] bg-white px-3 py-1.5 text-xs font-semibold text-[#205A3E] hover:bg-[#E6EFE9] cursor-pointer"
+                  >
+                    {gpsPreviewBusy ? 'Checking GPS...' : 'Use My Location to Preview Center'}
+                  </button>
+                </div>
+              ) : null}
 
               <div>
                 <label className="block text-xs font-semibold text-[#17231E]">
