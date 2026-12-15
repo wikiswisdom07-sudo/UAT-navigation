@@ -13,5 +13,5 @@ UAT Navigate supports multiple interchangeable basemap visualizations in `src/co
    - **Application restrictions:** HTTP referrers (`https://your-domain.vercel.app/*`, `http://localhost:3000/*`).
    - **API restrictions:** Maps JavaScript API only.
 3. Configure daily request quota limits and billing alerts to avoid unexpected charges.
-4. Add `VITE_GOOGLE_MAPS_API_KEY="..."` to `.env.local` (development) or Vercel Project Environment Variables (production).
-5. **Licensing Compliance:** Never scrape, mirror, or cache Google Maps tiles in the PWA service worker or database.
+4. Add `VITE_GOOGLE_MAPS_API_KEY="..."` to `.env.local` (development) or Vercel Project Environment Variables (production). When left empty (`""`) or omitted, `src/config/env.ts` automatically keeps Leaflet + OpenStreetMap and `Campus-Only` active without prompting for paid keys.
+5. **Licensing Compliance:** Never scrape, mirror, or cache Google Maps tiles in the PWA service worker or database (Workbox uses `NetworkOnly` for `maps.googleapis.com` / `maps.gstatic.com`).

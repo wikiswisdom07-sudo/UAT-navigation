@@ -118,12 +118,18 @@ export function HeroSection({ onSelectPlace, onSearchSubmit }: HeroSectionProps)
 
               <div className="mt-3 flex items-center justify-between gap-4 px-2 pb-1 text-xs text-[#43554D]">
                 <span>Bayelsa State, Nigeria</span>
-                <a
-                  href="#places"
-                  className="font-semibold text-[#205A3E] hover:text-[#39865F] hover:underline underline-offset-4 whitespace-nowrap"
+                <button
+                  type="button"
+                  onClick={() => {
+                    const placesEl = document.getElementById('places');
+                    if (placesEl) {
+                      placesEl.scrollIntoView({ behavior: 'smooth' });
+                    }
+                  }}
+                  className="font-semibold text-[#205A3E] hover:text-[#39865F] hover:underline underline-offset-4 whitespace-nowrap cursor-pointer"
                 >
                   Browse all places
-                </a>
+                </button>
               </div>
             </div>
           </div>

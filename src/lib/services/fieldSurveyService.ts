@@ -330,11 +330,33 @@ export async function saveNavigationNodeAdmin(params: {
     created_by: params.actorId,
   };
 
-  if (params.id) {
+  let targetId = params.id;
+  if (!targetId && params.sourceCheckpointId) {
+    const { data: existingCpNode } = await supabase
+      .from('navigation_nodes')
+      .select('id')
+      .eq('source_checkpoint_id', params.sourceCheckpointId)
+      .maybeSingle();
+    if (existingCpNode?.id) {
+      targetId = existingCpNode.id;
+    }
+  }
+  if (!targetId && params.entranceId) {
+    const { data: existingEntranceNode } = await supabase
+      .from('navigation_nodes')
+      .select('id')
+      .eq('entrance_id', params.entranceId)
+      .maybeSingle();
+    if (existingEntranceNode?.id) {
+      targetId = existingEntranceNode.id;
+    }
+  }
+
+  if (targetId) {
     const { data, error } = await supabase
       .from('navigation_nodes')
       .update(payload)
-      .eq('id', params.id)
+      .eq('id', targetId)
       .select('*')
       .single();
     if (error) throw new Error(error.message);

@@ -149,3 +149,13 @@ export function buildUniquePhotoPath(locationId: string, extension: 'webp' | 'jp
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   return `locations/${locationId}/${uniqueId}.${extension}`;
 }
+
+export function buildUniqueSiteMediaPath(slotKey: string, extension: 'webp' | 'jpg'): string {
+  const safeSlot = slotKey.replace(/[^a-zA-Z0-9_-]/g, '-');
+  const uniqueId =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `site-media/${safeSlot}/${uniqueId}.${extension}`;
+}
+

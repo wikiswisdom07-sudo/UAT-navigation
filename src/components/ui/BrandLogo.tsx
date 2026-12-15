@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { UNIVERSITY_CREST_CONFIG } from '../../config/campusMedia';
+import { useEffect, useState } from 'react';
+import { useSiteMediaOptional } from '../../context/SiteMediaContext';
 
 interface BrandLogoProps {
   variant?: 'dark' | 'light';
@@ -7,19 +7,24 @@ interface BrandLogoProps {
 
 export function BrandLogo({ variant = 'dark' }: BrandLogoProps) {
   const isLight = variant === 'light';
+  const { universityCrest } = useSiteMediaOptional();
   const [crestLoadFailed, setCrestLoadFailed] = useState(false);
 
+  useEffect(() => {
+    setCrestLoadFailed(false);
+  }, [universityCrest.src]);
+
   const showAuthorizedCrest =
-    UNIVERSITY_CREST_CONFIG.authorized &&
-    Boolean(UNIVERSITY_CREST_CONFIG.src) &&
+    universityCrest.authorized &&
+    Boolean(universityCrest.src) &&
     !crestLoadFailed;
 
   return (
     <span className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
-      {showAuthorizedCrest && UNIVERSITY_CREST_CONFIG.src ? (
+      {showAuthorizedCrest && universityCrest.src ? (
         <img
-          src={UNIVERSITY_CREST_CONFIG.src}
-          alt={UNIVERSITY_CREST_CONFIG.alt}
+          src={universityCrest.src}
+          alt={universityCrest.alt}
           onError={() => setCrestLoadFailed(true)}
           className="h-8 w-auto object-contain shrink-0"
         />

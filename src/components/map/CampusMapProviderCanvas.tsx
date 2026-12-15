@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Crosshair, Layers, MapPin } from 'lucide-react';
+import { APP_ENV_CONFIG } from '../../config/env';
 import {
   LeafletMapCanvas,
   type MapMarkerItem,
@@ -124,10 +125,15 @@ export function CampusMapProviderCanvas({
   onCenterOnUser,
   heightClassName = 'h-[420px] sm:h-[500px]',
 }: CampusMapProviderCanvasProps) {
-  const googleApiKey = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim() ?? '';
-  const hasGoogleKey = Boolean(googleApiKey);
+  const googleApiKey = APP_ENV_CONFIG.googleMaps.apiKey;
+  const hasGoogleKey = APP_ENV_CONFIG.googleMaps.isConfigured;
 
-  const [providerMode, setProviderMode] = useState<MapProviderMode>(defaultProviderMode);
+  const [providerMode, setProviderMode] = useState<MapProviderMode>(() => {
+    if (!hasGoogleKey && defaultProviderMode.startsWith('google_')) {
+      return 'leaflet_osm';
+    }
+    return defaultProviderMode;
+  });
   const [googleLoaded, setGoogleLoaded] = useState(false);
   const [googleError, setGoogleError] = useState<string | null>(null);
   const [recenterKey, setRecenterKey] = useState(0);
@@ -147,24 +153,26 @@ export function CampusMapProviderCanvas({
     verifiedCenter || markers.length > 0 || draftPin || userLocation ? defaultZoom : 13;
 
   const isGoogleMode =
-    providerMode === 'google_roadmap' ||
-    providerMode === 'google_satellite' ||
-    providerMode === 'google_hybrid';
+    hasGoogleKey &&
+    (providerMode === 'google_roadmap' ||
+      providerMode === 'google_satellite' ||
+      providerMode === 'google_hybrid');
 
-  const showGoogleOptions =
-    hasGoogleKey || enabledProviders.some((p) => p.startsWith('google_'));
+  // Only show Google Maps layer buttons when a valid API key is actually configured;
+  // unused enabledProviders values never block or prompt users for a Google Maps key.
+  const showGoogleOptions = hasGoogleKey && enabledProviders.length > 0;
 
   useEffect(() => {
-    if (!isGoogleMode) {
+    if (!hasGoogleKey) {
       setGoogleError(null);
+      if (providerMode.startsWith('google_')) {
+        setProviderMode('leaflet_osm');
+      }
       return;
     }
 
-    if (!hasGoogleKey) {
-      setGoogleError(
-        'Google Maps API key is not configured. Showing OpenStreetMap instead.',
-      );
-      setProviderMode('leaflet_osm');
+    if (!isGoogleMode) {
+      setGoogleError(null);
       return;
     }
 
@@ -359,14 +367,9 @@ export function CampusMapProviderCanvas({
             <>
               <button
                 type="button"
-                disabled={!hasGoogleKey}
                 onClick={() => setProviderMode('google_roadmap')}
-                title={
-                  hasGoogleKey
-                    ? 'Google Maps Roadmap'
-                    : 'Set VITE_GOOGLE_MAPS_API_KEY to enable Google Maps'
-                }
-                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                title="Google Maps Roadmap"
+                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   providerMode === 'google_roadmap'
                     ? 'bg-[#205A3E] text-white'
                     : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
@@ -376,14 +379,9 @@ export function CampusMapProviderCanvas({
               </button>
               <button
                 type="button"
-                disabled={!hasGoogleKey}
                 onClick={() => setProviderMode('google_satellite')}
-                title={
-                  hasGoogleKey
-                    ? 'Google Maps Satellite'
-                    : 'Set VITE_GOOGLE_MAPS_API_KEY to enable Google Maps'
-                }
-                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                title="Google Maps Satellite"
+                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   providerMode === 'google_satellite'
                     ? 'bg-[#205A3E] text-white'
                     : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'
@@ -393,14 +391,9 @@ export function CampusMapProviderCanvas({
               </button>
               <button
                 type="button"
-                disabled={!hasGoogleKey}
                 onClick={() => setProviderMode('google_hybrid')}
-                title={
-                  hasGoogleKey
-                    ? 'Google Maps Hybrid'
-                    : 'Set VITE_GOOGLE_MAPS_API_KEY to enable Google Maps'
-                }
-                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                title="Google Maps Hybrid"
+                className={`min-h-[32px] rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                   providerMode === 'google_hybrid'
                     ? 'bg-[#205A3E] text-white'
                     : 'border border-[#DCE5DF] bg-white text-[#43554D] hover:bg-[#F3F7F4]'

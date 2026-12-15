@@ -1,4 +1,8 @@
-import { buildUniquePhotoPath, validateAndStripExifImage } from '../media/imageProcessor';
+import {
+  buildUniquePhotoPath,
+  buildUniqueSiteMediaPath,
+  validateAndStripExifImage,
+} from '../media/imageProcessor';
 import { getSupabaseClient } from '../supabase/client';
 import type {
   AdminRole,
@@ -12,6 +16,7 @@ import type {
 
 export type AuditLogRow = Database['public']['Tables']['audit_logs']['Row'];
 export type AdminMembershipRow = Database['public']['Tables']['admin_memberships']['Row'];
+export type SiteMediaAssetRow = Database['public']['Tables']['site_media_assets']['Row'];
 type CampusRow = Database['public']['Tables']['campuses']['Row'];
 type FacultyRow = Database['public']['Tables']['faculties']['Row'];
 type DepartmentRow = Database['public']['Tables']['departments']['Row'];
@@ -385,18 +390,35 @@ export async function setPrimaryPhotoAdmin(
   photoId: string,
 ): Promise<void> {
   const supabase = requireClient();
-  await supabase
+  const { data: prevPrimary } = await supabase
+    .from('location_photos')
+    .select('id')
+    .eq('location_id', locationId)
+    .eq('is_primary', true)
+    .maybeSingle();
+
+  const { error: clearError } = await supabase
     .from('location_photos')
     .update({ is_primary: false })
     .eq('location_id', locationId);
 
-  const { error } = await supabase
+  if (clearError) {
+    throw new Error(clearError.message);
+  }
+
+  const { error: setError } = await supabase
     .from('location_photos')
     .update({ is_primary: true })
     .eq('id', photoId);
 
-  if (error) {
-    throw new Error(error.message);
+  if (setError) {
+    if (prevPrimary?.id) {
+      await supabase
+        .from('location_photos')
+        .update({ is_primary: true })
+        .eq('id', prevPrimary.id);
+    }
+    throw new Error(setError.message);
   }
 }
 
@@ -627,3 +649,259 @@ export async function updateMembershipRoleAdmin(
     .eq('id', membershipId);
   if (error) throw new Error(error.message);
 }
+
+export type SiteMediaAssetWithPreview = SiteMediaAssetRow & {
+  previewUrl: string | null;
+};
+
+export async function fetchSiteMediaAssetsAdmin(): Promise<SiteMediaAssetWithPreview[]> {
+  const supabase = requireClient();
+  const { data, error } = await supabase
+    .from('site_media_assets')
+    .select('*')
+    .order('display_order', { ascending: true })
+    .order('created_at', { ascending: true });
+
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  return Promise.all(
+    (data ?? []).map(async (asset) => {
+      if (asset.storage_bucket === 'campus-photos-published') {
+        const { data: pubData } = supabase.storage
+          .from('campus-photos-published')
+          .getPublicUrl(asset.storage_path);
+        return { ...asset, previewUrl: pubData.publicUrl ?? null };
+      }
+
+      const { data: signedData } = await supabase.storage
+        .from('campus-photos-draft')
+        .createSignedUrl(asset.storage_path, 3600);
+      return { ...asset, previewUrl: signedData?.signedUrl ?? null };
+    }),
+  );
+}
+
+export async function uploadSiteMediaAssetAdmin(params: {
+  file: File;
+  slotKey: string;
+  title: string;
+  caption: string;
+  altText: string;
+  photographerOrSource: string;
+  usageAuthorization: string;
+  displayOrder?: number;
+  uploadedBy: string;
+}): Promise<SiteMediaAssetRow> {
+  const supabase = requireClient();
+  const processed = await validateAndStripExifImage(params.file);
+  const storagePath = buildUniqueSiteMediaPath(params.slotKey, processed.extension);
+  const bucket = 'campus-photos-draft' as const;
+
+  const { data: existing } = await supabase
+    .from('site_media_assets')
+    .select('*')
+    .eq('slot_key', params.slotKey)
+    .maybeSingle();
+
+  const { error: uploadError } = await supabase.storage
+    .from(bucket)
+    .upload(storagePath, processed.blob, {
+      contentType: processed.mimeType,
+      upsert: false,
+    });
+
+  if (uploadError) {
+    throw new Error(`Storage upload failed: ${uploadError.message}`);
+  }
+
+  const payload = {
+    slot_key: params.slotKey,
+    title: params.title.trim(),
+    caption: params.caption.trim() || null,
+    alt_text: params.altText.trim(),
+    storage_bucket: bucket,
+    storage_path: storagePath,
+    photographer_or_source: params.photographerOrSource.trim() || null,
+    usage_authorization: params.usageAuthorization.trim() || null,
+    is_authorized: false,
+    display_order: params.displayOrder ?? existing?.display_order ?? 0,
+    publication_status: 'draft' as const,
+    uploaded_by: params.uploadedBy,
+  };
+
+  const { data: savedRow, error: dbError } = existing
+    ? await supabase
+        .from('site_media_assets')
+        .update(payload)
+        .eq('id', existing.id)
+        .select('*')
+        .single()
+    : await supabase
+        .from('site_media_assets')
+        .insert(payload)
+        .select('*')
+        .single();
+
+  if (dbError || !savedRow) {
+    await supabase.storage.from(bucket).remove([storagePath]);
+    throw new Error(`Landing media save failed: ${dbError?.message ?? 'Unknown error'}`);
+  }
+
+  if (existing && existing.storage_path !== storagePath) {
+    await supabase.storage
+      .from(existing.storage_bucket)
+      .remove([existing.storage_path]);
+  }
+
+  return savedRow;
+}
+
+export async function updateSiteMediaMetadataAdmin(params: {
+  id: string;
+  title: string;
+  caption: string | null;
+  altText: string;
+  photographerOrSource: string | null;
+  usageAuthorization: string | null;
+  displayOrder: number;
+  isAuthorized?: boolean;
+}): Promise<void> {
+  const supabase = requireClient();
+  const { error } = await supabase
+    .from('site_media_assets')
+    .update({
+      title: params.title.trim(),
+      caption: params.caption?.trim() || null,
+      alt_text: params.altText.trim(),
+      photographer_or_source: params.photographerOrSource?.trim() || null,
+      usage_authorization: params.usageAuthorization?.trim() || null,
+      display_order: params.displayOrder,
+      ...(params.isAuthorized !== undefined ? { is_authorized: params.isAuthorized } : {}),
+    })
+    .eq('id', params.id);
+
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export async function publishSiteMediaAssetAdmin(
+  asset: SiteMediaAssetRow,
+): Promise<void> {
+  const supabase = requireClient();
+
+  if (asset.storage_bucket === 'campus-photos-published') {
+    const { error } = await supabase
+      .from('site_media_assets')
+      .update({
+        publication_status: 'published',
+        ...(asset.slot_key === 'universityCrest' ? { is_authorized: true } : {}),
+      })
+      .eq('id', asset.id);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const { data: fileBlob, error: downloadError } = await supabase.storage
+    .from(asset.storage_bucket)
+    .download(asset.storage_path);
+
+  if (downloadError || !fileBlob) {
+    throw new Error(downloadError?.message ?? 'Could not retrieve draft media file.');
+  }
+
+  const { error: pubUploadErr } = await supabase.storage
+    .from('campus-photos-published')
+    .upload(asset.storage_path, fileBlob, {
+      contentType: fileBlob.type || 'image/webp',
+      upsert: true,
+    });
+
+  if (pubUploadErr) {
+    throw new Error(`Failed to copy media to published bucket: ${pubUploadErr.message}`);
+  }
+
+  const { error: updateErr } = await supabase
+    .from('site_media_assets')
+    .update({
+      storage_bucket: 'campus-photos-published',
+      publication_status: 'published',
+      ...(asset.slot_key === 'universityCrest' ? { is_authorized: true } : {}),
+    })
+    .eq('id', asset.id);
+
+  if (updateErr) {
+    await supabase.storage.from('campus-photos-published').remove([asset.storage_path]);
+    throw new Error(updateErr.message);
+  }
+
+  await supabase.storage.from('campus-photos-draft').remove([asset.storage_path]);
+}
+
+export async function unpublishSiteMediaAssetAdmin(
+  asset: SiteMediaAssetRow,
+): Promise<void> {
+  const supabase = requireClient();
+
+  if (asset.storage_bucket === 'campus-photos-draft') {
+    const { error } = await supabase
+      .from('site_media_assets')
+      .update({ publication_status: 'draft' })
+      .eq('id', asset.id);
+    if (error) throw new Error(error.message);
+    return;
+  }
+
+  const { data: fileBlob, error: downloadError } = await supabase.storage
+    .from('campus-photos-published')
+    .download(asset.storage_path);
+
+  if (downloadError || !fileBlob) {
+    throw new Error(downloadError?.message ?? 'Could not download published media file.');
+  }
+
+  const { error: draftUploadErr } = await supabase.storage
+    .from('campus-photos-draft')
+    .upload(asset.storage_path, fileBlob, {
+      contentType: fileBlob.type || 'image/webp',
+      upsert: true,
+    });
+
+  if (draftUploadErr) {
+    throw new Error(`Failed to move media to draft bucket: ${draftUploadErr.message}`);
+  }
+
+  const { error: updateErr } = await supabase
+    .from('site_media_assets')
+    .update({
+      storage_bucket: 'campus-photos-draft',
+      publication_status: 'draft',
+    })
+    .eq('id', asset.id);
+
+  if (updateErr) {
+    await supabase.storage.from('campus-photos-draft').remove([asset.storage_path]);
+    throw new Error(updateErr.message);
+  }
+
+  await supabase.storage.from('campus-photos-published').remove([asset.storage_path]);
+}
+
+export async function deleteSiteMediaAssetAdmin(
+  asset: SiteMediaAssetRow,
+): Promise<void> {
+  const supabase = requireClient();
+  const { error: dbError } = await supabase
+    .from('site_media_assets')
+    .delete()
+    .eq('id', asset.id);
+
+  if (dbError) {
+    throw new Error(dbError.message);
+  }
+
+  await supabase.storage.from(asset.storage_bucket).remove([asset.storage_path]);
+}
+

@@ -25,6 +25,7 @@ import {
   type SurveySessionRow,
   type TrackPointRow,
 } from '../../lib/services/fieldSurveyService';
+import { fetchAdminReferenceData } from '../../lib/services/adminDataService';
 import type { EdgeDirectionality, PathSurfaceType } from '../../lib/supabase/schema.types';
 
 function toEvaluatedList(rows: TrackPointRow[]): EvaluatedTrackPoint[] {
@@ -57,6 +58,7 @@ export function AdminSurveyReviewPage() {
   const [points, setPoints] = useState<TrackPointRow[]>([]);
   const [checkpoints, setCheckpoints] = useState<CheckpointRow[]>([]);
   const [segments, setSegments] = useState<SurveySegmentRow[]>([]);
+  const [verifiedCenter, setVerifiedCenter] = useState<{ lat: number; lng: number } | null>(null);
 
   const [showRawTrack, setShowRawTrack] = useState(true);
   const [showProcessedTrack, setShowProcessedTrack] = useState(true);
@@ -80,7 +82,14 @@ export function AdminSurveyReviewPage() {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchSurveySessionDetailAdmin(sessionId);
+      const [data, refData] = await Promise.all([
+        fetchSurveySessionDetailAdmin(sessionId),
+        fetchAdminReferenceData(),
+      ]);
+      const campus = refData.campuses[0] ?? null;
+      if (campus && campus.center_lat !== null && campus.center_lng !== null) {
+        setVerifiedCenter({ lat: campus.center_lat, lng: campus.center_lng });
+      }
       setSession(data.session);
       setPoints(data.points);
       setCheckpoints(data.checkpoints);
@@ -390,7 +399,7 @@ export function AdminSurveyReviewPage() {
               </div>
 
               <CampusMapProviderCanvas
-                verifiedCenter={null}
+                verifiedCenter={verifiedCenter}
                 defaultZoom={17}
                 markers={markers}
                 polylines={polylines}

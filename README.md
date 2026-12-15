@@ -36,13 +36,15 @@ UAT Navigate is a web-based Geographic Information System (GIS) campus navigatio
 Copy `.env.example` to `.env.local` (for local development) and configure the same variables in Vercel:
 
 ```bash
+VITE_APP_NAME="UAT Navigate"
+VITE_APP_ENV="production"
 VITE_SUPABASE_URL="https://YOUR_PROJECT_REF.supabase.co"
 VITE_SUPABASE_PUBLISHABLE_KEY="YOUR_SUPABASE_PUBLISHABLE_OR_ANON_KEY"
 # Optional: only needed if switching basemap layers to Google Maps Roadmap/Satellite/Hybrid
 VITE_GOOGLE_MAPS_API_KEY=""
 ```
 
-See [docs/MAP_PROVIDER_SETUP.md](./docs/MAP_PROVIDER_SETUP.md) for Google Maps API key restrictions and quota safeguards.
+> Legacy `VITE_SUPABASE_ANON_KEY` is still supported as a fallback when `VITE_SUPABASE_PUBLISHABLE_KEY` is unset; leaving `VITE_GOOGLE_MAPS_API_KEY` blank keeps Leaflet + OpenStreetMap + `Campus-Only` active cleanly without errors. See [docs/MAP_PROVIDER_SETUP.md](./docs/MAP_PROVIDER_SETUP.md) for Google Maps API key restrictions and quota safeguards.
 
 ---
 
@@ -56,19 +58,22 @@ Run all SQL migrations in exact order inside the Supabase SQL Editor or CLI:
 4. `supabase/migrations/0004_storage_buckets_and_policies.sql`
 5. `supabase/migrations/0005_phase3_geospatial_enums_and_tables.sql`
 6. `supabase/migrations/0006_phase3_functions_rls_and_audit.sql`
+7. `supabase/migrations/0007_phase4_security_and_landing_media.sql`
+8. `supabase/migrations/0008_phase4_2_schema_table_grants.sql`
 
 Additional setup:
-- Disable public self-registration in Supabase Auth (`Allow new users to sign up: OFF`).
-- Create your first `super_admin` user in Supabase Auth and insert their row in `public.admin_memberships`.
-- Run `supabase/tests/rls_verification_tests.sql` inside a rolled-back transaction to verify Row Level Security isolation.
-- Sign in at `/admin-nav/login`, enroll TOTP MFA in `/admin-nav/settings`, and configure verified Toru-Orua campus center coordinates and GPS/navigation thresholds.
+- Disable public self-registration in Supabase Auth (`Allow new users to sign up: OFF`) and add `https://YOUR_DOMAIN/admin-nav/login?type=recovery` to Auth **Redirect URLs**.
+- Create your `super_admin` user in Supabase Auth (`Auto Confirm User` enabled) and upsert their row in `public.admin_memberships`.
+- Run `supabase/tests/phase4_reconciliation_inspect.sql` (read-only schema/RLS/bucket audit) and `supabase/tests/rls_verification_tests.sql` inside a rolled-back transaction to verify Row Level Security isolation.
+- Sign in at `/admin-nav/login`, review the **Integration & Environment Diagnostics** card and enroll TOTP MFA in `/admin-nav/settings`, and configure verified Toru-Orua campus center coordinates and GPS/navigation thresholds.
 
 ---
 
 ## 5. Replacing Placeholder Media with Genuine UAT Photographs
 
-- **Public Landing Page Showcase (`public/media/` + `src/config/campusMedia.ts`)**: Store optimized `.webp`/`.jpg` photos in `public/media/` and set `src` + `sourceNote` in `src/config/campusMedia.ts`. Only enable `UNIVERSITY_CREST_CONFIG.authorized = true` if institutional permission is granted.
-- **Database-Backed Building Photographs (`/admin-nav/media` or Field Survey Capture)**: Photos are validated by file magic bytes, resized, stripped of EXIF metadata, uploaded to `campus-photos-draft`, and published to `campus-photos-published` by a `reviewer` or `super_admin`.
+- **Admin Portal Landing Media (`/admin-nav/media` → "Landing Page & Showcase Media"):** Reviewers and Super Administrators can upload, preview, set usage authorization, and publish replacement photographs directly into Supabase (`site_media_assets` + `campus-photos-published/site-media/...`) for `campusHero`, `universityCrest`, `studentsPathway`, `libraryExterior`, and `lectureBlock`—no code redeploy required.
+- **Static Fallback (`public/media/` + `src/config/campusMedia.ts`):** When no published `site_media_assets` override exists for a slot, the frontend falls back to `src/config/campusMedia.ts` and clean neutral placeholders. `UNIVERSITY_CREST_CONFIG` only renders an emblem image when explicitly authorized.
+- **Database-Backed Building Photographs (`/admin-nav/media` → "Location Photographs" or Field Survey Capture):** Photos are validated by file magic bytes, resized, stripped of EXIF metadata, uploaded to `campus-photos-draft`, and published to `campus-photos-published` by a `reviewer` or `super_admin`.
 
 ---
 

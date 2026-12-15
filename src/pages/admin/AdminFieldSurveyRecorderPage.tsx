@@ -206,7 +206,11 @@ export function AdminFieldSurveyRecorderPage() {
             }));
 
             const recovery = loadSurveyRecoverySnapshot();
-            if (recovery && recovery.sessionId === routeSessionId) {
+            if (
+              recovery &&
+              recovery.sessionId === routeSessionId &&
+              (!user?.id || !recovery.administratorId || recovery.administratorId === user.id)
+            ) {
               const seenIds = new Set(dbPoints.map((p) => p.clientPointId));
               const merged = [...dbPoints];
               for (const localPt of recovery.points) {

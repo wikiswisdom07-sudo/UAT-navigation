@@ -15,6 +15,31 @@ export type EntranceRow = Database['public']['Tables']['location_entrances']['Ro
 export type PhotoRow = Database['public']['Tables']['location_photos']['Row'];
 export type AppSettingsRow = Database['public']['Tables']['application_settings']['Row'];
 export type PublicRouteClosureRow = Database['public']['Tables']['route_closures']['Row'];
+export type SiteMediaAssetRow = Database['public']['Tables']['site_media_assets']['Row'];
+
+export interface PublicSiteMediaRecord extends SiteMediaAssetRow {
+  publicUrl: string;
+}
+
+export function filterActiveClosures(
+  closures: PublicRouteClosureRow[],
+  referenceNowMs = Date.now(),
+): PublicRouteClosureRow[] {
+  return closures.filter((c) => {
+    if (!c.is_active) return false;
+    const startsMs = Date.parse(c.starts_at);
+    if (Number.isFinite(startsMs) && startsMs > referenceNowMs) {
+      return false;
+    }
+    if (c.ends_at) {
+      const endsMs = Date.parse(c.ends_at);
+      if (Number.isFinite(endsMs) && endsMs <= referenceNowMs) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
 
 export interface PublicLocationRecord extends LocationRow {
   category_name: string;
@@ -129,10 +154,12 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
 
     const firstError =
       campusRes.error ||
+      settingsRes.error ||
       categoriesRes.error ||
       facultiesRes.error ||
       departmentsRes.error ||
-      locationsRes.error;
+      locationsRes.error ||
+      photosRes.error;
 
     if (firstError) {
       return {
@@ -143,7 +170,9 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
         faculties: [],
         departments: [],
         locations: [],
-        error: firstError.message,
+        error: firstError.code
+          ? `[${firstError.code}] ${firstError.message}`
+          : firstError.message,
       };
     }
 
@@ -341,7 +370,9 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
         entrances: [],
         activeClosures: [],
         activeClosedEdgeIds: new Set(),
-        error: firstError.message,
+        error: firstError.code
+          ? `[${firstError.code}] ${firstError.message}`
+          : firstError.message,
       };
     }
 
@@ -363,7 +394,7 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
       mapRawEdgeRowToGraphEdge(e),
     );
 
-    const activeClosures = closuresRes.data ?? [];
+    const activeClosures = filterActiveClosures(closuresRes.data ?? []);
     const activeClosedEdgeIds = new Set(activeClosures.map((c) => c.edge_id));
 
     return {
@@ -390,4 +421,35 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
     };
   }
 }
+
+export async function fetchPublicSiteMedia(): Promise<PublicSiteMediaRecord[]> {
+  const supabase = getSupabaseClient();
+  if (!isSupabaseConfigured || !supabase) {
+    return [];
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('site_media_assets')
+      .select('*')
+      .eq('publication_status', 'published')
+      .eq('storage_bucket', 'campus-photos-published')
+      .order('display_order', { ascending: true });
+
+    if (error || !data) {
+      return [];
+    }
+
+    return data
+      .filter((item) => item.slot_key !== 'universityCrest' || item.is_authorized)
+      .map((item) => {
+        const publicUrl = resolvePublishedPhotoUrl(item.storage_bucket, item.storage_path);
+        return publicUrl ? { ...item, publicUrl } : null;
+      })
+      .filter((item): item is PublicSiteMediaRecord => item !== null);
+  } catch {
+    return [];
+  }
+}
+
 

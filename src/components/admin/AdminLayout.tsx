@@ -71,7 +71,7 @@ export function AdminLayout({
   const location = useLocation();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  // Prevent search engines from indexing administrative pages
+  // Prevent search engines from indexing administrative pages and clear stray public hashes
   useEffect(() => {
     let robotsMeta = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
     if (!robotsMeta) {
@@ -81,16 +81,24 @@ export function AdminLayout({
     }
     robotsMeta.content = 'noindex, nofollow';
 
+    if (location.hash) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${location.pathname}${location.search}`,
+      );
+    }
+
     return () => {
       if (robotsMeta) {
         robotsMeta.content = 'index, follow';
       }
     };
-  }, [location.pathname]);
+  }, [location.hash, location.pathname, location.search]);
 
   const handleSignOut = async () => {
     await signOut();
-    navigate('/admin-nav/login', { replace: true });
+    navigate({ pathname: '/admin-nav/login', hash: '' }, { replace: true });
   };
 
   const renderNavLinks = (onItemClick?: () => void) => (

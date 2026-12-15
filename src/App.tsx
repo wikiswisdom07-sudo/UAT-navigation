@@ -5,6 +5,7 @@ import { Header } from './components/layout/Header';
 import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { Container } from './components/ui/Container';
 import { AdminAuthProvider } from './context/AdminAuthContext';
+import { SiteMediaProvider } from './context/SiteMediaContext';
 import { AdminActivityPage } from './pages/admin/AdminActivityPage';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
@@ -66,8 +67,9 @@ export default function App() {
   return (
     <BrowserRouter>
       <AdminAuthProvider>
-        <OfflineIndicator />
-        <Routes>
+        <SiteMediaProvider>
+          <OfflineIndicator />
+          <Routes>
           {/* Public Campus Navigation Routes */}
           <Route path="/" element={<HomePage />} />
           <Route path="/map" element={<PublicMapPage />} />
@@ -235,7 +237,8 @@ export default function App() {
           />
 
           <Route path="*" element={<NotFoundPage />} />
-        </Routes>
+          </Routes>
+        </SiteMediaProvider>
       </AdminAuthProvider>
     </BrowserRouter>
   );

@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { KeyRound, Save, Shield, Users } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Activity, KeyRound, RefreshCw, Save, Shield, Users } from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { Button } from '../../components/ui/Button';
 import { useAdminAuth } from '../../context/AdminAuthContext';
@@ -9,7 +9,12 @@ import {
   updateMembershipRoleAdmin,
   type AdminMembershipRow,
 } from '../../lib/services/adminDataService';
-import { getSupabaseClient } from '../../lib/supabase/client';
+import {
+  getSupabaseClient,
+  runSupabaseConnectionDiagnostics,
+  SUPABASE_CONFIG_STATUS,
+  type SupabaseDiagnosticsResult,
+} from '../../lib/supabase/client';
 import type { AdminRole } from '../../lib/supabase/schema.types';
 import { validateCoordinates } from '../../lib/validation/locationValidation';
 
@@ -57,6 +62,20 @@ export function AdminSettingsPage() {
   const [mfaVerifyCode, setMfaVerifyCode] = useState('');
   const [mfaBusy, setMfaBusy] = useState(false);
 
+  // Non-secret Integration Diagnostics
+  const [diagnostics, setDiagnostics] = useState<SupabaseDiagnosticsResult | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+
+  const runDiagnostics = useCallback(async () => {
+    setDiagBusy(true);
+    try {
+      const result = await runSupabaseConnectionDiagnostics();
+      setDiagnostics(result);
+    } finally {
+      setDiagBusy(false);
+    }
+  }, []);
+
   const loadSettings = async () => {
     setLoading(true);
     setError(null);
@@ -103,7 +122,8 @@ export function AdminSettingsPage() {
 
   useEffect(() => {
     void loadSettings();
-  }, []);
+    void runDiagnostics();
+  }, [runDiagnostics]);
 
   const toggleProvider = (providerId: string) => {
     setEnabledProviders((prev) => {
@@ -423,21 +443,29 @@ export function AdminSettingsPage() {
               <div className="sm:col-span-2">
                 <p className="text-xs font-semibold text-[#17231E]">Enabled Basemap Providers</p>
                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {MAP_PROVIDER_OPTIONS.map((opt) => (
-                    <label
-                      key={opt.id}
-                      className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 py-2 text-xs text-[#17231E]"
-                    >
-                      <input
-                        type="checkbox"
-                        disabled={!isSuperAdmin}
-                        checked={enabledProviders.includes(opt.id)}
-                        onChange={() => toggleProvider(opt.id)}
-                        className="h-4 w-4 rounded border-[#C3D2C8] text-[#205A3E]"
-                      />
-                      <span>{opt.label}</span>
-                    </label>
-                  ))}
+                  {MAP_PROVIDER_OPTIONS.map((opt) => {
+                    const isGoogleOption = opt.id.startsWith('google_');
+                    const inactiveUnconfigured =
+                      isGoogleOption && !SUPABASE_CONFIG_STATUS.googleMapsConfigured;
+                    return (
+                      <label
+                        key={opt.id}
+                        className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 py-2 text-xs text-[#17231E]"
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!isSuperAdmin}
+                          checked={enabledProviders.includes(opt.id)}
+                          onChange={() => toggleProvider(opt.id)}
+                          className="h-4 w-4 rounded border-[#C3D2C8] text-[#205A3E]"
+                        />
+                        <span>
+                          {opt.label}
+                          {inactiveUnconfigured ? ' (inactive — optional key unset)' : ''}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -677,6 +705,77 @@ export function AdminSettingsPage() {
               </div>
             </section>
           ) : null}
+
+          {/* Non-secret System & Supabase Diagnostics */}
+          <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
+                <h2 className="text-base font-bold text-[#17231E]">
+                  Integration &amp; Environment Diagnostics
+                </h2>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void runDiagnostics()}
+                disabled={diagBusy}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${diagBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>{diagBusy ? 'Checking...' : 'Test Live Connection'}</span>
+              </Button>
+            </div>
+
+            <p className="text-xs text-[#61736B]">
+              Displays non-secret connection status only. API keys and session tokens are never shown.
+            </p>
+
+            {diagnostics ? (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
+                  <p className="font-semibold text-[#17231E]">Supabase Project</p>
+                  <p className="mt-1 text-[#43554D]">
+                    {diagnostics.configValid
+                      ? `Configured (${diagnostics.hostLabel ?? 'valid host'})`
+                      : 'Not configured'}
+                  </p>
+                  <p className="mt-1 text-[#61736B]">{diagnostics.databaseMessage}</p>
+                </div>
+
+                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
+                  <p className="font-semibold text-[#17231E]">Auth Session &amp; Membership</p>
+                  <p className="mt-1 text-[#43554D]">
+                    Session: {diagnostics.hasActiveSession ? `Active (${diagnostics.sessionAal ?? 'aal1'})` : 'None'}
+                  </p>
+                  <p className="mt-1 text-[#61736B]">{diagnostics.membershipMessage}</p>
+                </div>
+
+                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
+                  <p className="font-semibold text-[#17231E]">Optional Basemap Provider</p>
+                  <p className="mt-1 text-[#43554D]">
+                    {diagnostics.googleMapsConfigured
+                      ? 'Google Maps key detected (optional satellite/hybrid views enabled).'
+                      : 'Not set (defaulting cleanly to Leaflet + OpenStreetMap).'}
+                  </p>
+                </div>
+
+                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
+                  <p className="font-semibold text-[#17231E]">Key Compatibility</p>
+                  <p className="mt-1 text-[#43554D]">
+                    {diagnostics.usingLegacyKeyFallback
+                      ? 'Using legacy VITE_SUPABASE_ANON_KEY fallback; migrate to VITE_SUPABASE_PUBLISHABLE_KEY.'
+                      : 'Using canonical VITE_SUPABASE_PUBLISHABLE_KEY.'}
+                  </p>
+                  {diagnostics.keyConflictWarning ? (
+                    <p className="mt-1 font-medium text-[#ED2637]">
+                      {diagnostics.keyConflictWarning}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+          </section>
         </div>
       )}
     </AdminLayout>

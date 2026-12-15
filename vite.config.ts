@@ -55,10 +55,35 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          skipWaiting: true,
+          clientsClaim: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          navigateFallbackDenylist: [/^\/admin-nav/, /^\/api/],
+          navigateFallbackDenylist: [
+            /^\/admin-nav/,
+            /^\/api/,
+            /^\/rest\/v1/,
+            /^\/auth\/v1/,
+            /^\/storage\/v1/,
+          ],
           runtimeCaching: [
+            {
+              urlPattern: /\/auth\/v1\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/rest\/v1\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/storage\/v1\/object\/(sign|authenticated)\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^https:\/\/maps\.(googleapis|gstatic)\.com\/.*/i,
+              handler: 'NetworkOnly',
+            },
             {
               urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
               handler: 'CacheFirst',

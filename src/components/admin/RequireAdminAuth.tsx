@@ -3,6 +3,7 @@ import { Link, Navigate, useLocation } from 'react-router-dom';
 import { ShieldAlert } from 'lucide-react';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import type { AdminRole } from '../../lib/supabase/schema.types';
+import { sanitizeAdminRedirectPath } from '../../lib/validation/authRedirect';
 
 interface RequireAdminAuthProps {
   children: ReactNode;
@@ -70,11 +71,15 @@ export function RequireAdminAuth({ children, allowedRoles }: RequireAdminAuthPro
   }
 
   if (!session || !membership || mfaRequired) {
+    const safeTarget = sanitizeAdminRedirectPath(
+      `${location.pathname}${location.search}`,
+      '/admin-nav',
+    );
     return (
       <Navigate
-        to="/admin-nav/login"
+        to={{ pathname: '/admin-nav/login', hash: '' }}
         replace
-        state={{ from: location.pathname }}
+        state={{ from: safeTarget }}
       />
     );
   }

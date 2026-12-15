@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { normalizeHeadingDegrees } from '../geospatial/compass';
 
 export type CompassPermissionState =
@@ -35,7 +35,7 @@ export function useDeviceCompass(enabled = true): DeviceCompassState {
     const ctor = DeviceOrientationEvent as unknown as DeviceOrientationStatic;
     return typeof ctor.requestPermission === 'function' ? 'prompt' : 'granted';
   });
-  const [receivedEvent, setReceivedEvent] = useState(false);
+  const receivedRef = useRef(false);
 
   const requestCompassPermission = useCallback(async () => {
     if (typeof window === 'undefined' || typeof DeviceOrientationEvent === 'undefined') {
@@ -64,18 +64,18 @@ export function useDeviceCompass(enabled = true): DeviceCompassState {
     const handleOrientation = (ev: Event) => {
       const event = ev as ExtendedDeviceOrientationEvent;
       if (typeof event.webkitCompassHeading === 'number' && Number.isFinite(event.webkitCompassHeading)) {
+        receivedRef.current = true;
         setHeadingDegrees(normalizeHeadingDegrees(event.webkitCompassHeading));
         setIsAbsolute(true);
-        setReceivedEvent(true);
         return;
       }
 
       if (typeof event.alpha === 'number' && Number.isFinite(event.alpha)) {
         // Standard alpha is counter-clockwise from North; clockwise compass heading is (360 - alpha)
+        receivedRef.current = true;
         const clockwise = normalizeHeadingDegrees(360 - event.alpha);
         setHeadingDegrees(clockwise);
         setIsAbsolute(Boolean(event.absolute));
-        setReceivedEvent(true);
       }
     };
 
@@ -83,7 +83,9 @@ export function useDeviceCompass(enabled = true): DeviceCompassState {
     window.addEventListener('deviceorientation', handleOrientation, true);
 
     const noSensorTimer = window.setTimeout(() => {
-      setPermissionState((prev) => (prev === 'granted' && !receivedEvent ? 'unavailable' : prev));
+      setPermissionState((prev) =>
+        prev === 'granted' && !receivedRef.current ? 'unavailable' : prev,
+      );
     }, 3500);
 
     return () => {
@@ -91,7 +93,7 @@ export function useDeviceCompass(enabled = true): DeviceCompassState {
       window.removeEventListener('deviceorientationabsolute', handleOrientation, true);
       window.removeEventListener('deviceorientation', handleOrientation, true);
     };
-  }, [enabled, permissionState, receivedEvent]);
+  }, [enabled, permissionState]);
 
   let statusNote = 'Compass active';
   if (permissionState === 'unsupported') {

@@ -944,6 +944,60 @@ export interface Database {
         };
         Relationships: [];
       };
+      site_media_assets: {
+        Row: {
+          id: string;
+          slot_key: string;
+          title: string;
+          caption: string | null;
+          alt_text: string;
+          storage_bucket: 'campus-photos-draft' | 'campus-photos-published';
+          storage_path: string;
+          photographer_or_source: string | null;
+          usage_authorization: string | null;
+          is_authorized: boolean;
+          display_order: number;
+          publication_status: PhotoStatus;
+          uploaded_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          slot_key: string;
+          title: string;
+          caption?: string | null;
+          alt_text: string;
+          storage_bucket: 'campus-photos-draft' | 'campus-photos-published';
+          storage_path: string;
+          photographer_or_source?: string | null;
+          usage_authorization?: string | null;
+          is_authorized?: boolean;
+          display_order?: number;
+          publication_status?: PhotoStatus;
+          uploaded_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          slot_key?: string;
+          title?: string;
+          caption?: string | null;
+          alt_text?: string;
+          storage_bucket?: 'campus-photos-draft' | 'campus-photos-published';
+          storage_path?: string;
+          photographer_or_source?: string | null;
+          usage_authorization?: string | null;
+          is_authorized?: boolean;
+          display_order?: number;
+          publication_status?: PhotoStatus;
+          uploaded_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {

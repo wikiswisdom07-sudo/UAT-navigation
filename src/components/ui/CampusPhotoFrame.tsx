@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Camera } from 'lucide-react';
-import { CAMPUS_PHOTO_ASSETS } from '../../config/campusMedia';
+import { useSiteMediaOptional } from '../../context/SiteMediaContext';
 import type { CampusPhotoKey } from '../../types/navigation';
 
 interface CampusPhotoFrameProps {
@@ -16,7 +16,8 @@ export function CampusPhotoFrame({
   showCaptionOverlay = false,
   className = '',
 }: CampusPhotoFrameProps) {
-  const asset = CAMPUS_PHOTO_ASSETS[photoKey];
+  const { getCampusPhoto } = useSiteMediaOptional();
+  const asset = getCampusPhoto(photoKey);
   const [imageError, setImageError] = useState(false);
 
   useEffect(() => {

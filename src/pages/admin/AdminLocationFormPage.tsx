@@ -79,6 +79,7 @@ export function AdminLocationFormPage() {
   const [openingHours, setOpeningHours] = useState('');
   const [publicContact, setPublicContact] = useState('');
   const [collectionMethod, setCollectionMethod] = useState<DataCollectionMethod>('manual_entry');
+  const [surveyAccuracyMeters, setSurveyAccuracyMeters] = useState<number | null>(null);
   const [provenance, setProvenance] = useState('');
   const [verificationStatus, setVerificationStatus] =
     useState<VerificationStatus>('unverified');
@@ -158,6 +159,7 @@ export function AdminLocationFormPage() {
           setOpeningHours(loc.opening_hours ?? '');
           setPublicContact(loc.public_contact ?? '');
           setCollectionMethod(loc.collection_method ?? 'manual_entry');
+          setSurveyAccuracyMeters(loc.survey_accuracy_meters ?? null);
           setProvenance(loc.coordinate_provenance ?? '');
           setVerificationStatus(loc.verification_status);
           setVerificationNotes(loc.verification_notes ?? '');
@@ -245,7 +247,8 @@ export function AdminLocationFormPage() {
           accessibility_notes: accessibilityNotes.trim() || null,
           opening_hours: openingHours.trim() || null,
           public_contact: publicContact.trim() || null,
-          survey_accuracy_meters: null,
+          survey_accuracy_meters:
+            coordCheck.latitude !== null ? surveyAccuracyMeters : null,
           collection_method: coordCheck.latitude !== null ? collectionMethod : 'parent_building_inherited',
           coordinate_provenance: provenance.trim() || null,
           verification_status: verificationStatus,
