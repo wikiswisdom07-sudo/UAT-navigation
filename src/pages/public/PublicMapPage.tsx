@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Accessibility,
+  AlertTriangle,
   ArrowRight,
   ArrowUpDown,
+  Building2,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -12,7 +14,9 @@ import {
   Compass,
   Copy,
   Crosshair,
+  ExternalLink,
   Footprints,
+  Globe,
   HelpCircle,
   List,
   MapPin,
@@ -27,11 +31,36 @@ import {
 } from 'lucide-react';
 import { DigitalCompassCard } from '../../components/field/DigitalCompassCard';
 import { Header } from '../../components/layout/Header';
-import { CampusMapProviderCanvas } from '../../components/map/CampusMapProviderCanvas';
+import {
+  CampusMapProviderCanvas,
+  type MapProviderMode,
+} from '../../components/map/CampusMapProviderCanvas';
 import type { MapMarkerItem, MapPolylineItem } from '../../components/map/LeafletMapCanvas';
 import { GuidedTourDialog } from '../../components/onboarding/GuidedTourDialog';
-import { useGeolocationTracker } from '../../lib/hooks/useGeolocationTracker';
+import { APP_ENV_CONFIG } from '../../config/env';
 import { createGpsPolicyFromSettings } from '../../lib/geospatial/gpsQuality';
+import {
+  COMMUNITY_BOUNDARY_DISCLAIMER,
+  isPointInsidePolygon,
+  isValidCoordinatePair,
+} from '../../lib/geospatial/polygonCoverage';
+import { useGeolocationTracker } from '../../lib/hooks/useGeolocationTracker';
+import {
+  getGooglePlacesCapabilityState,
+  subscribeGooglePlacesCapability,
+  type GooglePlacesCapabilityState,
+} from '../../lib/map/googleMapsLoader';
+import {
+  AROUND_CAMPUS_CATEGORIES,
+  autocompleteCommunityPlaces,
+  createPlacesSessionToken,
+  discoverNearbyCommunityPlaces,
+  fetchCommunityPlaceDetails,
+  searchCommunityPlacesByText,
+  type AroundCampusCategoryKey,
+  type CommunityAutocompletePrediction,
+  type CommunityGooglePlaceCandidate,
+} from '../../lib/map/googlePlacesService';
 import {
   getMarkerVisualSpec,
   isNearbyExternalLocation,
@@ -57,6 +86,14 @@ import {
 } from '../../lib/services/campusDataService';
 
 type MapPanelMode = 'none' | 'preview' | 'directions' | 'list';
+type SearchScopeMode = 'all' | 'campus' | 'around';
+
+function getUatLocationSourceLabel(loc: PublicLocationRecord): string {
+  if (loc.coverage_scope === 'community') {
+    return 'UAT Navigate — Verified Community Location';
+  }
+  return 'UAT Navigate — Verified Campus Location';
+}
 
 function formatWalkingTimeEstimate(seconds: number): string {
   if (seconds <= 0) return '< 1 min walk';
@@ -86,6 +123,9 @@ function rankSearchMatch(loc: PublicLocationRecord, rawQuery: string): number {
 export function PublicMapPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialSlug = searchParams.get('location') ?? '';
+  const initialPlaceId = searchParams.get('placeId') ?? '';
+  const initialLatParam = searchParams.get('lat');
+  const initialLngParam = searchParams.get('lng');
   const initialDirections = searchParams.get('directions') === '1';
   const tourParam = searchParams.get('tour') === '1';
 
@@ -94,14 +134,31 @@ export function PublicMapPage() {
   const [bundle, setBundle] = useState<PublicDirectoryBundle | null>(null);
   const [graphBundle, setGraphBundle] = useState<PublicNavigationGraphBundle | null>(null);
   const [loading, setLoading] = useState(true);
+  const [mapProviderMode, setMapProviderMode] = useState<MapProviderMode>('leaflet_osm');
+  const [placesCapability, setPlacesCapability] = useState<GooglePlacesCapabilityState>(() =>
+    getGooglePlacesCapabilityState(),
+  );
 
-  // Search bar state with 200ms debounce
+  // Unified search bar state with 260ms debounce & 3-scope mode
+  const [searchScope, setSearchScope] = useState<SearchScopeMode>('all');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
+  const [aroundCategory, setAroundCategory] = useState<AroundCampusCategoryKey>('all');
 
-  // Unobstructed map by default unless ?location= or ?directions=1 is requested
+  // Community Google Places discovery & autocomplete state (strictly bounded)
+  const [communityResults, setCommunityResults] = useState<CommunityGooglePlaceCandidate[]>([]);
+  const [communityPredictions, setCommunityPredictions] = useState<
+    CommunityAutocompletePrediction[]
+  >([]);
+  const [communitySearchLoading, setCommunitySearchLoading] = useState(false);
+  const [communitySearchNotice, setCommunitySearchNotice] = useState<string | null>(null);
+  const [selectedGooglePlace, setSelectedGooglePlace] =
+    useState<CommunityGooglePlaceCandidate | null>(null);
+  const [urlBoundaryNotice, setUrlBoundaryNotice] = useState<string | null>(null);
+
+  // Unobstructed map by default unless ?location=, ?placeId=, or ?directions=1 is requested
   const [selectedId, setSelectedId] = useState<string>('');
   const [panelMode, setPanelMode] = useState<MapPanelMode>(() =>
     initialDirections ? 'directions' : 'none',
@@ -140,6 +197,14 @@ export function PublicMapPage() {
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const offRouteCountRef = useRef(0);
+  const placesRequestSeqRef = useRef(0);
+  const sessionTokenRef = useRef<unknown | null>(null);
+
+  useEffect(() => {
+    return subscribeGooglePlacesCapability((nextState) => {
+      setPlacesCapability(nextState);
+    });
+  }, []);
 
   useEffect(() => {
     if (tourParam) {
@@ -150,7 +215,7 @@ export function PublicMapPage() {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedQuery(searchInput);
-    }, 180);
+    }, 260);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
@@ -188,27 +253,101 @@ export function PublicMapPage() {
   };
 
   const initialSlugRef = useRef(initialSlug);
+  const initialPlaceIdRef = useRef(initialPlaceId);
+  const initialLatRef = useRef(initialLatParam);
+  const initialLngRef = useRef(initialLngParam);
   const initialDirectionsRef = useRef(initialDirections);
 
   useEffect(() => {
     let active = true;
     void Promise.all([fetchPublicDirectory(), fetchPublicNavigationGraph()]).then(
-      ([dirRes, navRes]) => {
+      async ([dirRes, navRes]) => {
         if (!active) return;
         setBundle(dirRes);
         setGraphBundle(navRes);
         setLoading(false);
 
         const slug = initialSlugRef.current;
+        const placeIdParam = initialPlaceIdRef.current.trim();
         const dirs = initialDirectionsRef.current;
+
+        // Enforce boundary validation on direct ?lat=&lng= shared URL params
+        if (initialLatRef.current !== null && initialLngParam !== null && !slug && !placeIdParam) {
+          const parsedLat = Number(initialLatRef.current);
+          const parsedLng = Number(initialLngRef.current);
+          const insideBoundary =
+            isValidCoordinatePair(parsedLat, parsedLng) &&
+            dirRes.communityDiscoveryOperational &&
+            isPointInsidePolygon(
+              parsedLat,
+              parsedLng,
+              dirRes.communityBoundary?.boundary_geojson,
+            );
+          if (!insideBoundary) {
+            setUrlBoundaryNotice(
+              'Shared coordinate link lies outside the approved Toru-Orua coverage boundary and was blocked.',
+            );
+          }
+        }
+
         if (slug) {
           const matched = dirRes.locations.find((l) => l.slug === slug);
           if (matched) {
             setSelectedId(matched.id);
+            setSelectedGooglePlace(null);
             setPanelMode(dirs ? 'directions' : 'preview');
             return;
           }
         }
+
+        if (placeIdParam) {
+          // 1. Check verified UAT location linked to this Google Place ID first
+          const linkedUatLoc = dirRes.locations.find(
+            (l) => l.google_place_id === placeIdParam,
+          );
+          if (linkedUatLoc) {
+            setSelectedId(linkedUatLoc.id);
+            setSelectedGooglePlace(null);
+            setPanelMode(dirs ? 'directions' : 'preview');
+            return;
+          }
+
+          // 2. Otherwise enforce approved Toru-Orua community boundary + Places availability
+          if (!dirRes.communityDiscoveryOperational) {
+            setUrlBoundaryNotice(
+              'Shared Google community link cannot be opened because community discovery is currently disabled or unconfigured.',
+            );
+            return;
+          }
+          if (!APP_ENV_CONFIG.googleMaps.isConfigured) {
+            setUrlBoundaryNotice(
+              'Shared Google Place link requires optional Google Maps & Places API configuration.',
+            );
+            return;
+          }
+
+          const lookup = await fetchCommunityPlaceDetails(placeIdParam, {
+            boundary: dirRes.communityBoundary,
+            globalDiscoveryEnabled: dirRes.settings?.community_discovery_enabled ?? true,
+            curations: dirRes.communityCurations,
+            campusLocations: dirRes.locations,
+          });
+
+          if (!active) return;
+          if (lookup.ok && lookup.place) {
+            setSelectedGooglePlace(lookup.place);
+            setSelectedId('');
+            setSearchScope('around');
+            setPanelMode('preview');
+          } else {
+            setUrlBoundaryNotice(
+              lookup.blockedReason ??
+                'Shared Google Place could not be verified within the approved Toru-Orua boundary.',
+            );
+          }
+          return;
+        }
+
         if (dirs) {
           setPanelMode('directions');
         }
@@ -217,19 +356,37 @@ export function PublicMapPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialLngParam]);
+
+  const campusScopedLocations = useMemo(() => {
+    if (!bundle) return [];
+    return bundle.locations.filter((loc) => loc.coverage_scope !== 'community');
+  }, [bundle]);
+
+  const communityDbLocations = useMemo(() => {
+    if (!bundle) return [];
+    return bundle.locations.filter((loc) => loc.coverage_scope === 'community');
+  }, [bundle]);
 
   const visibleCategories = useMemo(() => {
     if (!bundle) return [];
-    const usedIds = new Set(bundle.locations.map((l) => l.category_id));
+    const pool =
+      searchScope === 'campus' ? campusScopedLocations : bundle.locations;
+    const usedIds = new Set(pool.map((l) => l.category_id));
     if (usedIds.size === 0) return bundle.categories;
     return bundle.categories.filter((cat) => usedIds.has(cat.id));
-  }, [bundle]);
+  }, [bundle, searchScope, campusScopedLocations]);
+
+  const scopedUatLocations = useMemo(() => {
+    if (!bundle) return [];
+    if (searchScope === 'campus') return campusScopedLocations;
+    if (searchScope === 'around') return communityDbLocations;
+    return bundle.locations;
+  }, [bundle, searchScope, campusScopedLocations, communityDbLocations]);
 
   const filteredLocations = useMemo(() => {
-    if (!bundle) return [];
     const q = debouncedQuery.trim();
-    const base = bundle.locations.filter(
+    const base = scopedUatLocations.filter(
       (loc) => categoryFilter === 'all' || loc.category_id === categoryFilter,
     );
     if (!q) return base;
@@ -238,19 +395,191 @@ export function PublicMapPage() {
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score || a.loc.name.localeCompare(b.loc.name))
       .map((item) => item.loc);
-  }, [bundle, debouncedQuery, categoryFilter]);
+  }, [scopedUatLocations, debouncedQuery, categoryFilter]);
 
   const searchSuggestions = useMemo(() => {
-    if (!bundle) return [];
     const q = searchInput.trim();
     if (!q) return filteredLocations.slice(0, 8);
-    return bundle.locations
-      .map((loc) => ({ loc, score: rankSearchMatch(loc, q) }))
-      .filter((item) => item.score > 0)
+    // Prioritize campus records first over database community records in All Places
+    return scopedUatLocations
+      .map((loc) => ({
+        loc,
+        score:
+          rankSearchMatch(loc, q) +
+          (searchScope === 'all' && loc.coverage_scope !== 'community' ? 15 : 0),
+      }))
+      .filter((item) => item.score > 15 || (searchScope !== 'all' && item.score > 0))
       .sort((a, b) => b.score - a.score || a.loc.name.localeCompare(b.loc.name))
       .slice(0, 8)
       .map((item) => item.loc);
-  }, [bundle, searchInput, filteredLocations]);
+  }, [scopedUatLocations, searchInput, filteredLocations, searchScope]);
+
+  // Run bounded Google Places query only when needed (All Places without exact campus match, or Around Campus)
+  useEffect(() => {
+    const q = debouncedQuery.trim();
+    if (!bundle) return;
+
+    const shouldSkipForCampusScope = searchScope === 'campus';
+    const hasExactCampusMatch =
+      searchScope === 'all' &&
+      q.length >= 2 &&
+      campusScopedLocations.some(
+        (loc) => loc.name.trim().toLowerCase() === q.toLowerCase(),
+      );
+
+    if (shouldSkipForCampusScope || q.length < 2 || hasExactCampusMatch) {
+      setCommunityPredictions([]);
+      if (searchScope !== 'around' || aroundCategory === 'all') {
+        setCommunityResults([]);
+      }
+      setCommunitySearchLoading(false);
+      if (searchScope === 'around' && !bundle.communityDiscoveryOperational && q.length >= 2) {
+        setCommunitySearchNotice(
+          'Community discovery is disabled until an administrator publishes a verified Toru-Orua coverage polygon.',
+        );
+      } else {
+        setCommunitySearchNotice(null);
+      }
+      return;
+    }
+
+    if (!bundle.communityDiscoveryOperational) {
+      setCommunityPredictions([]);
+      setCommunityResults([]);
+      setCommunitySearchLoading(false);
+      setCommunitySearchNotice(
+        searchScope === 'around'
+          ? 'Community discovery is currently disabled until a verified Toru-Orua operational boundary is published.'
+          : null,
+      );
+      return;
+    }
+
+    if (!APP_ENV_CONFIG.googleMaps.isConfigured) {
+      setCommunityPredictions([]);
+      setCommunityResults([]);
+      setCommunitySearchLoading(false);
+      setCommunitySearchNotice(
+        searchScope === 'around'
+          ? 'Google Places discovery is unavailable because optional VITE_GOOGLE_MAPS_API_KEY is not configured.'
+          : null,
+      );
+      return;
+    }
+
+    const cap = getGooglePlacesCapabilityState();
+    if (
+      cap.status === 'disabled_api' ||
+      cap.status === 'permission_denied' ||
+      cap.status === 'quota_error'
+    ) {
+      setCommunityPredictions([]);
+      setCommunityResults([]);
+      setCommunitySearchLoading(false);
+      setCommunitySearchNotice(cap.message);
+      return;
+    }
+
+    const requestId = ++placesRequestSeqRef.current;
+    setCommunitySearchLoading(true);
+    setCommunitySearchNotice(null);
+
+    void (async () => {
+      if (!sessionTokenRef.current) {
+        sessionTokenRef.current = await createPlacesSessionToken();
+      }
+      if (requestId !== placesRequestSeqRef.current) return;
+
+      const [autoRes, textRes] = await Promise.all([
+        autocompleteCommunityPlaces(q, {
+          boundary: bundle.communityBoundary,
+          globalDiscoveryEnabled: bundle.settings?.community_discovery_enabled ?? true,
+          curations: bundle.communityCurations,
+          campusLocations: bundle.locations,
+          sessionToken: sessionTokenRef.current,
+        }),
+        searchCommunityPlacesByText(q, {
+          boundary: bundle.communityBoundary,
+          globalDiscoveryEnabled: bundle.settings?.community_discovery_enabled ?? true,
+          curations: bundle.communityCurations,
+          campusLocations: bundle.locations,
+          maxResults: 10,
+        }),
+      ]);
+
+      if (requestId !== placesRequestSeqRef.current) return;
+
+      setCommunitySearchLoading(false);
+      if (textRes.ok) {
+        setCommunityResults(textRes.items);
+        setCommunityPredictions(autoRes.ok ? autoRes.items.slice(0, 5) : []);
+        if (textRes.items.length === 0 && textRes.excludedOutsideCount > 0) {
+          setCommunitySearchNotice(
+            'Matching Google results outside the approved Toru-Orua boundary were excluded.',
+          );
+        }
+      } else {
+        setCommunityResults([]);
+        setCommunityPredictions(autoRes.ok ? autoRes.items.slice(0, 5) : []);
+        setCommunitySearchNotice(textRes.blockedReason ?? autoRes.blockedReason);
+      }
+    })();
+  }, [bundle, debouncedQuery, searchScope, campusScopedLocations, aroundCategory]);
+
+  const handleExploreAroundCategory = useCallback(
+    async (nextCat: AroundCampusCategoryKey) => {
+      setAroundCategory(nextCat);
+      if (!bundle) return;
+
+      if (!bundle.communityDiscoveryOperational) {
+        setCommunityResults([]);
+        setCommunitySearchNotice(
+          'Community discovery is disabled until an administrator publishes a verified Toru-Orua operational boundary.',
+        );
+        return;
+      }
+
+      if (!APP_ENV_CONFIG.googleMaps.isConfigured) {
+        setCommunityResults([]);
+        setCommunitySearchNotice(
+          'Google Places discovery requires optional VITE_GOOGLE_MAPS_API_KEY.',
+        );
+        return;
+      }
+
+      const requestId = ++placesRequestSeqRef.current;
+      setCommunitySearchLoading(true);
+      setCommunitySearchNotice(null);
+
+      const res = await discoverNearbyCommunityPlaces(nextCat, {
+        boundary: bundle.communityBoundary,
+        globalDiscoveryEnabled: bundle.settings?.community_discovery_enabled ?? true,
+        curations: bundle.communityCurations,
+        campusLocations: bundle.locations,
+        maxResults: 16,
+      });
+
+      if (requestId !== placesRequestSeqRef.current) return;
+      setCommunitySearchLoading(false);
+
+      if (res.ok) {
+        setCommunityResults(res.items);
+        if (res.items.length === 0) {
+          setCommunitySearchNotice(
+            res.excludedOutsideCount > 0
+              ? 'Places found outside Toru-Orua operational boundary were excluded.'
+              : 'No Google community places found in this category inside the approved Toru-Orua area.',
+          );
+        } else {
+          setPanelMode('list');
+        }
+      } else {
+        setCommunityResults([]);
+        setCommunitySearchNotice(res.blockedReason);
+      }
+    },
+    [bundle],
+  );
 
   const destinationMatches = useMemo(() => {
     if (!bundle) return [];
@@ -532,6 +861,24 @@ export function PublicMapPage() {
 
   const handleSelectLocation = useCallback(
     (locId: string, nextMode: MapPanelMode = 'preview') => {
+      if (locId.startsWith('gplace:')) {
+        const placeId = locId.slice('gplace:'.length);
+        const found = communityResults.find((p) => p.placeId === placeId) ?? null;
+        if (found) {
+          setSelectedId('');
+          setSelectedGooglePlace(found);
+          setPanelMode('preview');
+          setSearchDropdownOpen(false);
+          setDetailsExpanded(false);
+          setMobileSheetExpanded(false);
+          setShareFeedback(null);
+          clearRoute();
+          setSearchParams({ placeId: found.placeId }, { replace: true });
+        }
+        return;
+      }
+
+      setSelectedGooglePlace(null);
       setSelectedId(locId);
       setPanelMode(nextMode);
       setSearchDropdownOpen(false);
@@ -544,6 +891,66 @@ export function PublicMapPage() {
         setSearchParams({ location: loc.slug }, { replace: true });
       }
     },
+    [bundle, clearRoute, communityResults, setSearchParams],
+  );
+
+  const handleSelectCommunityPrediction = useCallback(
+    async (prediction: CommunityAutocompletePrediction) => {
+      if (!bundle) return;
+      setSearchDropdownOpen(false);
+      setCommunitySearchLoading(true);
+      const tokenUsed = prediction.toPlace();
+      const res = await fetchCommunityPlaceDetails(tokenUsed, {
+        boundary: bundle.communityBoundary,
+        globalDiscoveryEnabled: bundle.settings?.community_discovery_enabled ?? true,
+        curations: bundle.communityCurations,
+        campusLocations: bundle.locations,
+      });
+      setCommunitySearchLoading(false);
+      sessionTokenRef.current = await createPlacesSessionToken();
+
+      if (res.ok && res.place) {
+        setSelectedId('');
+        setSelectedGooglePlace(res.place);
+        setCommunityResults((prev) =>
+          prev.some((p) => p.placeId === res.place!.placeId) ? prev : [res.place!, ...prev],
+        );
+        setPanelMode('preview');
+        setSearchParams({ placeId: res.place.placeId }, { replace: true });
+      } else {
+        setCommunitySearchNotice(
+          res.blockedReason ??
+            'Selected Google Place lies outside the approved Toru-Orua boundary.',
+        );
+      }
+    },
+    [bundle, setSearchParams],
+  );
+
+  const handleSelectGoogleCandidate = useCallback(
+    async (candidate: CommunityGooglePlaceCandidate) => {
+      if (!bundle) return;
+      setSelectedId('');
+      setSelectedGooglePlace(candidate);
+      setPanelMode('preview');
+      setSearchDropdownOpen(false);
+      setDetailsExpanded(false);
+      setMobileSheetExpanded(false);
+      setShareFeedback(null);
+      clearRoute();
+      setSearchParams({ placeId: candidate.placeId }, { replace: true });
+
+      // Enrich with ephemeral photo + author attribution on demand if supported
+      const enriched = await fetchCommunityPlaceDetails(candidate.placeId, {
+        boundary: bundle.communityBoundary,
+        globalDiscoveryEnabled: bundle.settings?.community_discovery_enabled ?? true,
+        curations: bundle.communityCurations,
+        campusLocations: bundle.locations,
+      });
+      if (enriched.ok && enriched.place) {
+        setSelectedGooglePlace(enriched.place);
+      }
+    },
     [bundle, clearRoute, setSearchParams],
   );
 
@@ -553,6 +960,7 @@ export function PublicMapPage() {
     setDetailsExpanded(false);
     if (!routeResult?.found) {
       setSelectedId('');
+      setSelectedGooglePlace(null);
       setSearchParams({}, { replace: true });
     }
   };
@@ -625,8 +1033,10 @@ export function PublicMapPage() {
     await handleCopyLocationLink(loc);
   };
 
+  const isGoogleMapBasemapActive = mapProviderMode.startsWith('google_');
+
   const markers: MapMarkerItem[] = useMemo(() => {
-    return filteredLocations
+    const baseMarkers: MapMarkerItem[] = filteredLocations
       .filter((loc) => loc.latitude !== null && loc.longitude !== null)
       .map((loc) => {
         const isDest = selectedLocation?.id === loc.id;
@@ -645,15 +1055,68 @@ export function PublicMapPage() {
           categoryName: loc.category_name,
           categorySlug: loc.category_slug,
           routeRole: isDest && routeResult?.found ? 'destination' : isStart ? 'start' : undefined,
-          isNearby: isNearbyExternalLocation({
-            categoryName: loc.category_name,
-            categorySlug: loc.category_slug,
-            description: loc.description,
-          }),
+          isNearby:
+            loc.coverage_scope === 'community' ||
+            isNearbyExternalLocation({
+              categoryName: loc.category_name,
+              categorySlug: loc.category_slug,
+              description: loc.description,
+            }),
+          sourceProvider: 'uat',
           footprintGeoJson: loc.footprint_geojson,
         };
       });
-  }, [filteredLocations, selectedLocation, routeResult, activeStartLocationId]);
+
+    // Licensing guard: ONLY overlay unverified Google Places API markers onto Google basemaps
+    if (!isGoogleMapBasemapActive || searchScope === 'campus') {
+      return baseMarkers;
+    }
+
+    const googleMarkers: MapMarkerItem[] = communityResults
+      .filter((place) => place.insideApprovedBoundary)
+      .map((place) => ({
+        id: `gplace:${place.placeId}`,
+        name: place.name,
+        subtitle: place.primaryTypeLabel ?? 'Community Place',
+        latitude: place.latitude,
+        longitude: place.longitude,
+        isSelected: selectedGooglePlace?.placeId === place.placeId,
+        categoryName: place.primaryTypeLabel ?? 'Landmark',
+        categorySlug: place.aroundCategory,
+        isNearby: true,
+        sourceProvider: 'google_places',
+      }));
+
+    if (
+      selectedGooglePlace &&
+      selectedGooglePlace.insideApprovedBoundary &&
+      !googleMarkers.some((m) => m.id === `gplace:${selectedGooglePlace.placeId}`)
+    ) {
+      googleMarkers.push({
+        id: `gplace:${selectedGooglePlace.placeId}`,
+        name: selectedGooglePlace.name,
+        subtitle: selectedGooglePlace.primaryTypeLabel ?? 'Community Place',
+        latitude: selectedGooglePlace.latitude,
+        longitude: selectedGooglePlace.longitude,
+        isSelected: true,
+        categoryName: selectedGooglePlace.primaryTypeLabel ?? 'Landmark',
+        categorySlug: selectedGooglePlace.aroundCategory,
+        isNearby: true,
+        sourceProvider: 'google_places',
+      });
+    }
+
+    return [...baseMarkers, ...googleMarkers];
+  }, [
+    filteredLocations,
+    selectedLocation,
+    routeResult,
+    activeStartLocationId,
+    isGoogleMapBasemapActive,
+    searchScope,
+    communityResults,
+    selectedGooglePlace,
+  ]);
 
   const polylines: MapPolylineItem[] = useMemo(() => {
     const lines: MapPolylineItem[] = [];
@@ -1089,15 +1552,24 @@ export function PublicMapPage() {
     }
 
     if (panelMode === 'list') {
+      const totalItems =
+        filteredLocations.length +
+        (searchScope === 'campus' ? 0 : communityResults.length);
       return (
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2 border-b border-[#DCE5DF] pb-2.5">
             <div>
               <h2 className="text-base font-bold text-[#17231E]">
-                Campus Places ({filteredLocations.length})
+                {searchScope === 'around'
+                  ? `Around Campus (${totalItems})`
+                  : searchScope === 'campus'
+                    ? `On UAT Campus (${filteredLocations.length})`
+                    : `Places & Community (${totalItems})`}
               </h2>
               <p className="text-xs text-[#43554D]">
-                Select any verified UAT place to inspect or route
+                {searchScope === 'around'
+                  ? 'Toru-Orua community directory inside approved coverage area'
+                  : 'Verified UAT places appear first in results'}
               </p>
             </div>
             <button
@@ -1110,19 +1582,35 @@ export function PublicMapPage() {
             </button>
           </div>
 
-          {filteredLocations.length === 0 ? (
+          {!isGoogleMapBasemapActive &&
+          searchScope !== 'campus' &&
+          communityResults.length > 0 ? (
+            <div className="rounded-xl border border-[#DCE5DF] bg-[#F3F7F4] p-3 text-xs text-[#43554D] space-y-2">
+              <p>
+                Google Maps community markers are kept off OpenStreetMap and Campus Only layers to follow Google Maps Platform display rules.
+              </p>
+              {APP_ENV_CONFIG.googleMaps.isConfigured ? (
+                <button
+                  type="button"
+                  onClick={() => setMapProviderMode('google_roadmap')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white hover:bg-[#184730] cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Switch to Google Maps</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {totalItems === 0 ? (
             <div className="rounded-xl border border-[#DCE5DF] bg-[#F3F7F4] p-4 text-xs text-[#43554D]">
-              No published places matched your current filter.
+              {communitySearchNotice ??
+                'No published places matched your current scope or filter.'}
             </div>
           ) : (
             <ul className="space-y-1.5">
               {filteredLocations.map((loc) => {
                 const active = selectedLocation?.id === loc.id;
-                const nearby = isNearbyExternalLocation({
-                  categoryName: loc.category_name,
-                  categorySlug: loc.category_slug,
-                  description: loc.description,
-                });
                 return (
                   <li key={loc.id}>
                     <button
@@ -1150,9 +1638,11 @@ export function PublicMapPage() {
                           <p className="truncate text-sm font-bold text-[#17231E]">
                             {loc.name}
                           </p>
+                          <p className="truncate text-[11px] text-[#39865F] font-medium">
+                            {getUatLocationSourceLabel(loc)}
+                          </p>
                           <p className="truncate text-[11px] text-[#43554D]">
                             {loc.category_name}
-                            {nearby ? ' · Surrounding Area' : ''}
                             {loc.department_name ? ` · ${loc.department_name}` : ''}
                           </p>
                         </div>
@@ -1164,8 +1654,204 @@ export function PublicMapPage() {
                   </li>
                 );
               })}
+
+              {searchScope !== 'campus' &&
+                communityResults.map((place) => {
+                  const active = selectedGooglePlace?.placeId === place.placeId;
+                  return (
+                    <li key={place.placeId}>
+                      <button
+                        type="button"
+                        onClick={() => void handleSelectGoogleCandidate(place)}
+                        className={`flex w-full min-h-[48px] items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'border-[#1D4ED8] bg-blue-50/60'
+                            : 'border-[#DCE5DF] bg-white hover:bg-[#F3F7F4]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-blue-50 text-[#1D4ED8] shrink-0">
+                            <Globe className="h-4 w-4" aria-hidden="true" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-[#17231E]">
+                              {place.name}
+                            </p>
+                            <p className="truncate text-[11px] font-medium text-[#1D4ED8]">
+                              {place.sourceLabel}
+                            </p>
+                            {place.formattedAddress ? (
+                              <p className="truncate text-[11px] text-[#43554D]">
+                                {place.formattedAddress}
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-medium text-[#43554D] shrink-0">
+                          Community
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
             </ul>
           )}
+        </div>
+      );
+    }
+
+    // Google Places Community Preview Card
+    if (panelMode === 'preview' && selectedGooglePlace) {
+      const firstPhoto = selectedGooglePlace.photos[0] ?? null;
+      const hasFlag =
+        selectedGooglePlace.curation?.accuracy_flag &&
+        selectedGooglePlace.curation.accuracy_flag !== 'none';
+
+      return (
+        <div data-tour-target="public-google-place-card" className="space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-[#1D4ED8]">
+                {selectedGooglePlace.sourceLabel}
+              </p>
+              <h2 className="mt-0.5 text-lg font-bold text-[#17231E] leading-snug">
+                {selectedGooglePlace.name}
+              </h2>
+              {selectedGooglePlace.primaryTypeLabel ? (
+                <p className="mt-0.5 text-xs text-[#43554D]">
+                  {selectedGooglePlace.primaryTypeLabel} · Toru-Orua Community Area
+                </p>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              onClick={handleClosePanel}
+              aria-label="Close community place preview"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#43554D] hover:bg-[#F3F7F4] cursor-pointer"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {!isGoogleMapBasemapActive ? (
+            <div className="rounded-xl border border-[#DCE5DF] bg-[#F3F7F4] p-3 text-xs text-[#43554D] space-y-2">
+              <p>
+                Switch to a Google Maps view to see this Google Places pin plotted on the map (restricted Google Places pins are not overlaid on OpenStreetMap).
+              </p>
+              {APP_ENV_CONFIG.googleMaps.isConfigured ? (
+                <button
+                  type="button"
+                  onClick={() => setMapProviderMode('google_roadmap')}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white hover:bg-[#184730] cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Switch to Google Maps</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {firstPhoto ? (
+            <figure className="overflow-hidden rounded-xl border border-[#DCE5DF]">
+              <img
+                src={firstPhoto.uri}
+                alt={selectedGooglePlace.name}
+                className="aspect-[16/9] w-full object-cover"
+              />
+              {firstPhoto.attributions.length > 0 ? (
+                <figcaption className="bg-[#F3F7F4] px-3 py-1.5 text-[11px] text-[#43554D]">
+                  Photo attribution:{' '}
+                  {firstPhoto.attributions.map((attr, idx) => (
+                    <span key={`${attr.displayName}-${idx}`}>
+                      {idx > 0 ? ', ' : ''}
+                      {attr.uri ? (
+                        <a
+                          href={attr.uri}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline text-[#205A3E]"
+                        >
+                          {attr.displayName}
+                        </a>
+                      ) : (
+                        attr.displayName
+                      )}
+                    </span>
+                  ))}
+                </figcaption>
+              ) : null}
+            </figure>
+          ) : null}
+
+          {selectedGooglePlace.formattedAddress ? (
+            <p className="text-xs text-[#43554D]">
+              <strong>Address:</strong> {selectedGooglePlace.formattedAddress}
+            </p>
+          ) : null}
+
+          {selectedGooglePlace.curation?.admin_notes ? (
+            <div className="rounded-xl border border-[#DCE5DF] bg-[#F3F7F4] p-3 text-xs text-[#17231E]">
+              <p className="font-semibold text-[#205A3E]">UAT Administrator Note</p>
+              <p className="mt-0.5 text-[#43554D]">
+                {selectedGooglePlace.curation.admin_notes}
+              </p>
+            </div>
+          ) : null}
+
+          {hasFlag ? (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">
+                  Community Notice ({selectedGooglePlace.curation?.accuracy_flag})
+                </p>
+                {selectedGooglePlace.curation?.flag_details ? (
+                  <p className="mt-0.5">{selectedGooglePlace.curation.flag_details}</p>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          <div className="rounded-xl border border-[#DCE5DF] bg-[#F3F7F4] p-3 text-xs text-[#43554D]">
+            Off-campus routing to external Toru-Orua places uses Google Maps directly. UAT campus walking routes remain available for verified university locations.
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {selectedGooglePlace.googleMapsUri ? (
+              <a
+                href={selectedGooglePlace.googleMapsUri}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white hover:bg-[#184730]"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Open in Google Maps</span>
+              </a>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}/map?placeId=${encodeURIComponent(selectedGooglePlace.placeId)}`;
+                void copyTextToClipboard(url).then((ok) => {
+                  setShareFeedback(ok ? 'Copied' : url);
+                  window.setTimeout(() => setShareFeedback(null), 2400);
+                });
+              }}
+              className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4] cursor-pointer"
+            >
+              {shareFeedback ? (
+                <Check className="h-3.5 w-3.5 text-[#205A3E]" aria-hidden="true" />
+              ) : (
+                <Copy className="h-3.5 w-3.5 text-[#205A3E]" aria-hidden="true" />
+              )}
+              <span>{shareFeedback ? 'Copied' : 'Copy Link'}</span>
+            </button>
+          </div>
+
+          <p className="text-[11px] text-[#61736B]">
+            Place details &copy; Google Maps · {COMMUNITY_BOUNDARY_DISCLAIMER}
+          </p>
         </div>
       );
     }
@@ -1182,9 +1868,14 @@ export function PublicMapPage() {
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <p className="text-xs font-semibold text-[#39865F]">
+                {getUatLocationSourceLabel(selectedLocation)}
+              </p>
+              <p className="text-xs text-[#43554D] mt-0.5">
                 {selectedLocation.category_name}
                 {' · '}
-                {isSelectedNearby ? 'Surrounding Toru-Orua Area' : 'On UAT Campus'}
+                {selectedLocation.coverage_scope === 'community' || isSelectedNearby
+                  ? 'Toru-Orua Community Area'
+                  : 'On UAT Campus'}
               </p>
               <h2 className="mt-0.5 text-lg font-bold text-[#17231E] leading-snug">
                 {selectedLocation.name}
@@ -1359,7 +2050,16 @@ export function PublicMapPage() {
           defaultZoom={bundle?.settings?.default_zoom ?? 16}
           markers={markers}
           polylines={polylines}
-          campusBoundaryGeoJson={bundle?.campus?.boundary_geojson ?? null}
+          campusBoundaryGeoJson={
+            bundle?.campusBoundary?.boundary_geojson ?? bundle?.campus?.boundary_geojson ?? null
+          }
+          communityBoundaryGeoJson={
+            bundle?.communityDiscoveryOperational
+              ? bundle?.communityBoundary?.boundary_geojson ?? null
+              : null
+          }
+          providerMode={mapProviderMode}
+          onProviderModeChange={setMapProviderMode}
           userLocation={
             gps.currentReading
               ? {
@@ -1384,180 +2084,328 @@ export function PublicMapPage() {
           onToggleFollowHeading={() => setFollowHeading((v) => !v)}
         />
 
-        {/* Floating Upper-Left Search Bar + Scrollable Category Filter Strip */}
+        {/* Floating Upper-Left Unified Search Bar + Scope Selector + Category Strip */}
         <div className="pointer-events-none absolute top-3 inset-x-3 z-30 flex flex-col gap-2 md:flex-row md:items-start md:justify-between">
-          <div className="pointer-events-auto flex flex-col gap-2 md:flex-row md:items-center md:gap-2.5 min-w-0 max-w-full">
-            {/* Search Box + Directions & List Buttons */}
-            <div ref={searchContainerRef} className="relative w-full md:w-[372px] shrink-0">
-              <div
-                data-tour-target="public-search-box"
-                className="flex min-h-[48px] items-center gap-1.5 rounded-2xl border border-[#DCE5DF] bg-white px-2.5 shadow-[var(--shadow-elevated)]"
-              >
-                <Search
-                  className="ml-1 h-4 w-4 text-[#43554D] shrink-0"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={searchInput}
-                  onFocus={() => setSearchDropdownOpen(true)}
-                  onChange={(e) => {
-                    setSearchInput(e.target.value);
-                    setSearchDropdownOpen(true);
-                  }}
-                  placeholder="Search UAT campus"
-                  aria-label="Search UAT campus"
-                  className="min-w-0 flex-1 bg-transparent py-2.5 text-sm text-[#17231E] placeholder:text-[#61736B] focus:outline-none"
-                />
-                {searchInput ? (
+          <div className="pointer-events-auto flex flex-col gap-2 min-w-0 max-w-full">
+            <div className="flex flex-col gap-2 md:flex-row md:items-start md:gap-2.5">
+              {/* Search Box + Scope Switcher + Ranked Dropdown */}
+              <div ref={searchContainerRef} className="relative w-full md:w-[392px] shrink-0">
+                <div
+                  data-tour-target="public-search-box"
+                  className="flex min-h-[48px] items-center gap-1.5 rounded-2xl border border-[#DCE5DF] bg-white px-2.5 shadow-[var(--shadow-elevated)]"
+                >
+                  <Search
+                    className="ml-1 h-4 w-4 text-[#43554D] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="search"
+                    value={searchInput}
+                    onFocus={() => setSearchDropdownOpen(true)}
+                    onChange={(e) => {
+                      setSearchInput(e.target.value);
+                      setSearchDropdownOpen(true);
+                    }}
+                    placeholder={
+                      searchScope === 'campus'
+                        ? 'Search UAT campus buildings & offices'
+                        : searchScope === 'around'
+                          ? 'Search Toru-Orua around campus'
+                          : 'Search UAT campus & Toru-Orua'
+                    }
+                    aria-label="Search UAT campus and Toru-Orua community"
+                    className="min-w-0 flex-1 bg-transparent py-2.5 text-sm text-[#17231E] placeholder:text-[#61736B] focus:outline-none"
+                  />
+                  {searchInput ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchInput('');
+                        setDebouncedQuery('');
+                        setCommunityPredictions([]);
+                        setCommunityResults([]);
+                      }}
+                      aria-label="Clear search"
+                      className="flex h-8 w-8 items-center justify-center rounded-lg text-[#43554D] hover:bg-[#F3F7F4] cursor-pointer"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  ) : null}
+
+                  <span className="h-5 w-px bg-[#DCE5DF]" aria-hidden="true" />
+
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearchInput('');
-                      setDebouncedQuery('');
-                    }}
-                    aria-label="Clear search"
-                    className="flex h-8 w-8 items-center justify-center rounded-lg text-[#43554D] hover:bg-[#F3F7F4] cursor-pointer"
+                    data-tour-target="public-directions-btn"
+                    onClick={() => handleOpenDirections(selectedLocation)}
+                    aria-label="Open walking directions"
+                    title="Walking directions"
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                      panelMode === 'directions'
+                        ? 'bg-[#205A3E] text-white'
+                        : 'text-[#205A3E] hover:bg-[#E6EFE9]'
+                    }`}
                   >
-                    <X className="h-4 w-4" aria-hidden="true" />
+                    <Navigation className="h-4 w-4" aria-hidden="true" />
                   </button>
-                ) : null}
 
-                <span className="h-5 w-px bg-[#DCE5DF]" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPanelMode((prev) => (prev === 'list' ? 'none' : 'list'))
+                    }
+                    aria-label="Browse campus places list"
+                    title="Browse campus places list"
+                    className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                      panelMode === 'list'
+                        ? 'bg-[#205A3E] text-white'
+                        : 'text-[#43554D] hover:bg-[#F3F7F4]'
+                    }`}
+                  >
+                    <List className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
 
-                <button
-                  type="button"
-                  data-tour-target="public-directions-btn"
-                  onClick={() => handleOpenDirections(selectedLocation)}
-                  aria-label="Open walking directions"
-                  title="Walking directions"
-                  className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                    panelMode === 'directions'
-                      ? 'bg-[#205A3E] text-white'
-                      : 'text-[#205A3E] hover:bg-[#E6EFE9]'
-                  }`}
-                >
-                  <Navigation className="h-4 w-4" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setPanelMode((prev) => (prev === 'list' ? 'none' : 'list'))
-                  }
-                  aria-label="Browse campus places list"
-                  title="Browse campus places list"
-                  className={`flex h-9 w-9 items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                    panelMode === 'list'
-                      ? 'bg-[#205A3E] text-white'
-                      : 'text-[#43554D] hover:bg-[#F3F7F4]'
-                  }`}
-                >
-                  <List className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-
-              {/* Ranked Live Search Results Dropdown */}
-              {searchDropdownOpen && (searchInput.trim().length > 0 || isTypingDebouncePending) ? (
+                {/* 3-Scope Functional Segmented Tabs */}
                 <div
-                  role="listbox"
-                  aria-label="Campus search suggestions"
-                  className="mt-1.5 max-h-[300px] overflow-y-auto rounded-2xl border border-[#DCE5DF] bg-white p-1.5 shadow-[var(--shadow-elevated)]"
+                  role="tablist"
+                  aria-label="Search scope"
+                  className="mt-1.5 inline-flex w-full rounded-xl border border-[#DCE5DF] bg-white/95 p-1 shadow-sm backdrop-blur"
                 >
-                  {isTypingDebouncePending ? (
-                    <p className="px-3 py-2.5 text-xs text-[#61736B]">
-                      Searching UAT campus...
-                    </p>
-                  ) : searchSuggestions.length === 0 ? (
-                    <p className="px-3 py-2.5 text-xs text-[#43554D]">
-                      No published places matched &ldquo;{searchInput}&rdquo;.
-                    </p>
-                  ) : (
-                    searchSuggestions.map((loc) => {
-                      const nearby = isNearbyExternalLocation({
-                        categoryName: loc.category_name,
-                        categorySlug: loc.category_slug,
-                        description: loc.description,
-                      });
-                      return (
-                        <button
-                          key={loc.id}
-                          type="button"
-                          onClick={() => handleSelectLocation(loc.id, 'preview')}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[#F3F7F4] cursor-pointer"
-                        >
-                          {loc.primary_photo_url ? (
-                            <img
-                              src={loc.primary_photo_url}
-                              alt=""
-                              className="h-9 w-9 rounded-lg object-cover shrink-0 border border-[#DCE5DF]"
-                            />
-                          ) : (
-                            <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#E6EFE9] text-[#205A3E] shrink-0">
+                  {(
+                    [
+                      { id: 'all', label: 'All Places' },
+                      { id: 'campus', label: 'On Campus' },
+                      { id: 'around', label: 'Around Campus' },
+                    ] as const
+                  ).map((scope) => {
+                    const active = searchScope === scope.id;
+                    return (
+                      <button
+                        key={scope.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => {
+                          setSearchScope(scope.id);
+                          setCategoryFilter('all');
+                          if (scope.id === 'campus') {
+                            setSelectedGooglePlace(null);
+                          }
+                        }}
+                        className={`flex-1 min-h-[34px] rounded-lg px-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[#205A3E] text-white'
+                            : 'text-[#43554D] hover:bg-[#F3F7F4] hover:text-[#17231E]'
+                        }`}
+                      >
+                        {scope.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Ranked Unified Search Results Dropdown */}
+                {searchDropdownOpen &&
+                (searchInput.trim().length > 0 ||
+                  isTypingDebouncePending ||
+                  communitySearchLoading) ? (
+                  <div
+                    role="listbox"
+                    aria-label="Campus and community search suggestions"
+                    className="mt-1.5 max-h-[340px] overflow-y-auto rounded-2xl border border-[#DCE5DF] bg-white p-1.5 shadow-[var(--shadow-elevated)]"
+                  >
+                    {isTypingDebouncePending ? (
+                      <p className="px-3 py-2.5 text-xs text-[#61736B]">
+                        Searching UAT directory...
+                      </p>
+                    ) : null}
+
+                    {!isTypingDebouncePending && searchSuggestions.length > 0 ? (
+                      <div className="mb-1">
+                        <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#205A3E]">
+                          Verified UAT Directory
+                        </p>
+                        {searchSuggestions.map((loc) => (
+                          <button
+                            key={loc.id}
+                            type="button"
+                            onClick={() => handleSelectLocation(loc.id, 'preview')}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[#F3F7F4] cursor-pointer"
+                          >
+                            {loc.primary_photo_url ? (
+                              <img
+                                src={loc.primary_photo_url}
+                                alt=""
+                                className="h-9 w-9 rounded-lg object-cover shrink-0 border border-[#DCE5DF]"
+                              />
+                            ) : (
+                              <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#E6EFE9] text-[#205A3E] shrink-0">
+                                <Building2 className="h-4 w-4" aria-hidden="true" />
+                              </span>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-semibold text-[#17231E]">
+                                {loc.name}
+                              </p>
+                              <p className="truncate text-[11px] text-[#39865F] font-medium">
+                                {getUatLocationSourceLabel(loc)}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {searchScope !== 'campus' && communitySearchLoading ? (
+                      <p className="px-3 py-2 text-xs text-[#61736B]">
+                        Checking bounded Toru-Orua community places...
+                      </p>
+                    ) : null}
+
+                    {searchScope !== 'campus' && communityPredictions.length > 0 ? (
+                      <div className="border-t border-[#DCE5DF] pt-1 mt-1">
+                        <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#1D4ED8]">
+                          Google Suggestions · Toru-Orua Area
+                        </p>
+                        {communityPredictions.map((pred) => (
+                          <button
+                            key={pred.placeId}
+                            type="button"
+                            onClick={() => void handleSelectCommunityPrediction(pred)}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[#F3F7F4] cursor-pointer"
+                          >
+                            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-[#1D4ED8] shrink-0">
+                              <Globe className="h-4 w-4" aria-hidden="true" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-medium text-[#17231E]">
+                                {pred.primaryText}
+                              </p>
+                              {pred.secondaryText ? (
+                                <p className="truncate text-[11px] text-[#43554D]">
+                                  {pred.secondaryText}
+                                </p>
+                              ) : null}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {searchScope !== 'campus' && communityResults.length > 0 ? (
+                      <div className="border-t border-[#DCE5DF] pt-1 mt-1">
+                        <p className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wide text-[#1D4ED8]">
+                          Toru-Orua Community Places
+                        </p>
+                        {communityResults.slice(0, 6).map((place) => (
+                          <button
+                            key={place.placeId}
+                            type="button"
+                            onClick={() => void handleSelectGoogleCandidate(place)}
+                            className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-[#F3F7F4] cursor-pointer"
+                          >
+                            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-[#1D4ED8] shrink-0">
                               <MapPin className="h-4 w-4" aria-hidden="true" />
                             </span>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-semibold text-[#17231E]">
-                              {loc.name}
-                            </p>
-                            <p className="truncate text-[11px] text-[#43554D]">
-                              {loc.category_name}
-                              {nearby ? ' · Surrounding Area' : ''}
-                              {loc.department_name ? ` · ${loc.department_name}` : ''}
-                            </p>
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-semibold text-[#17231E]">
+                                {place.name}
+                              </p>
+                              <p className="truncate text-[11px] text-[#1D4ED8]">
+                                {place.sourceLabel}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+
+                    {!isTypingDebouncePending &&
+                    !communitySearchLoading &&
+                    searchSuggestions.length === 0 &&
+                    communityResults.length === 0 &&
+                    communityPredictions.length === 0 ? (
+                      <p className="px-3 py-2.5 text-xs text-[#43554D]">
+                        {communitySearchNotice ??
+                          `No published places matched "${searchInput}" inside UAT Campus or approved Toru-Orua coverage.`}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Horizontally Scrollable Category Strip (Campus Categories OR Around Campus 10 Categories) */}
+              {searchScope === 'around' ? (
+                <div
+                  data-tour-target="public-around-category-strip"
+                  role="region"
+                  aria-label="Explore Toru-Orua community categories"
+                  className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 max-w-full"
+                >
+                  {AROUND_CAMPUS_CATEGORIES.map((cat) => {
+                    const active = aroundCategory === cat.key;
+                    return (
+                      <button
+                        key={cat.key}
+                        type="button"
+                        onClick={() => void handleExploreAroundCategory(cat.key)}
+                        aria-pressed={active}
+                        title={cat.label}
+                        className={`shrink-0 min-h-[38px] rounded-xl border px-3 text-xs font-semibold shadow-sm transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'border-[#1D4ED8] bg-[#1D4ED8] text-white'
+                            : 'border-[#DCE5DF] bg-white/95 text-[#17231E] hover:bg-[#F3F7F4]'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : visibleCategories.length > 0 ? (
+                <div
+                  data-tour-target="public-category-strip"
+                  role="region"
+                  aria-label="Filter campus map by category"
+                  className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 max-w-full"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('all')}
+                    aria-pressed={categoryFilter === 'all'}
+                    className={`shrink-0 min-h-[38px] rounded-xl border px-3 text-xs font-semibold shadow-sm transition-colors whitespace-nowrap cursor-pointer ${
+                      categoryFilter === 'all'
+                        ? 'border-[#205A3E] bg-[#205A3E] text-white'
+                        : 'border-[#DCE5DF] bg-white/95 text-[#17231E] hover:bg-[#F3F7F4]'
+                    }`}
+                  >
+                    All Categories
+                  </button>
+                  {visibleCategories.map((cat) => {
+                    const active = categoryFilter === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setCategoryFilter(active ? 'all' : cat.id)}
+                        aria-pressed={active}
+                        className={`shrink-0 min-h-[38px] rounded-xl border px-3 text-xs font-semibold shadow-sm transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'border-[#205A3E] bg-[#205A3E] text-white'
+                            : 'border-[#DCE5DF] bg-white/95 text-[#17231E] hover:bg-[#F3F7F4]'
+                        }`}
+                      >
+                        {cat.name}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
             </div>
-
-            {/* Horizontally Scrollable Category Filter Strip */}
-            {visibleCategories.length > 0 ? (
-              <div
-                data-tour-target="public-category-strip"
-                role="region"
-                aria-label="Filter campus map by category"
-                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 max-w-full"
-              >
-                <button
-                  type="button"
-                  onClick={() => setCategoryFilter('all')}
-                  aria-pressed={categoryFilter === 'all'}
-                  className={`shrink-0 min-h-[38px] rounded-xl border px-3 text-xs font-semibold shadow-sm transition-colors cursor-pointer ${
-                    categoryFilter === 'all'
-                      ? 'border-[#205A3E] bg-[#205A3E] text-white'
-                      : 'border-[#DCE5DF] bg-white/95 text-[#17231E] hover:bg-[#F3F7F4]'
-                  }`}
-                >
-                  All Places
-                </button>
-                {visibleCategories.map((cat) => {
-                  const active = categoryFilter === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setCategoryFilter(active ? 'all' : cat.id)}
-                      aria-pressed={active}
-                      className={`shrink-0 min-h-[38px] rounded-xl border px-3 text-xs font-semibold shadow-sm transition-colors cursor-pointer ${
-                        active
-                          ? 'border-[#205A3E] bg-[#205A3E] text-white'
-                          : 'border-[#DCE5DF] bg-white/95 text-[#17231E] hover:bg-[#F3F7F4]'
-                      }`}
-                    >
-                      {cat.name}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
           </div>
 
-          {/* Right: Compact Map Tour + Quick Directory Link */}
+          {/* Right: Compact Map Tour */}
           <div className="pointer-events-auto hidden sm:flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -1570,15 +2418,33 @@ export function PublicMapPage() {
           </div>
         </div>
 
-        {/* Non-blocking status toast when Supabase is unconfigured or errored */}
-        {!loading && bundle && (!bundle.configured || bundle.error) ? (
-          <div className="pointer-events-auto absolute top-28 md:top-20 left-1/2 z-20 -translate-x-1/2 max-w-md rounded-xl border border-[#DCE5DF] bg-white/95 px-4 py-2.5 text-xs text-[#43554D] shadow-md backdrop-blur flex items-center gap-2">
+        {/* Non-blocking status toast for URL boundary rejection, Places pause, or Supabase status */}
+        {urlBoundaryNotice ||
+        (searchScope === 'around' && communitySearchNotice) ||
+        (!loading && bundle && (!bundle.configured || bundle.error)) ? (
+          <div
+            role="status"
+            className="pointer-events-auto absolute top-32 md:top-24 left-1/2 z-20 -translate-x-1/2 max-w-md rounded-xl border border-[#DCE5DF] bg-white/95 px-4 py-2.5 text-xs text-[#43554D] shadow-md backdrop-blur flex items-center gap-2"
+          >
             <Compass className="h-4 w-4 text-[#39865F] shrink-0" aria-hidden="true" />
-            <span>
-              {bundle.error
-                ? `Could not load campus places: ${bundle.error}`
-                : 'Supabase connection pending — displaying base campus map view.'}
+            <span className="flex-1">
+              {urlBoundaryNotice ??
+                (searchScope === 'around' && communitySearchNotice
+                  ? communitySearchNotice
+                  : bundle?.error
+                    ? `Could not load campus places: ${bundle.error}`
+                    : 'Supabase connection pending — displaying base campus map view.')}
             </span>
+            {urlBoundaryNotice ? (
+              <button
+                type="button"
+                onClick={() => setUrlBoundaryNotice(null)}
+                aria-label="Dismiss boundary notice"
+                className="rounded p-0.5 text-[#43554D] hover:bg-[#F3F7F4] cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
           </div>
         ) : null}
 

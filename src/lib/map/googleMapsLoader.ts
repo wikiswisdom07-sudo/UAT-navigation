@@ -10,8 +10,25 @@ export type GoogleMapsRuntimeStatus =
   | 'network_error'
   | 'load_error';
 
+export type GooglePlacesCapabilityStatus =
+  | 'unconfigured'
+  | 'unknown'
+  | 'ready'
+  | 'disabled_api'
+  | 'permission_denied'
+  | 'quota_error'
+  | 'invalid_request'
+  | 'unavailable';
+
 export interface GoogleMapsLoaderState {
   status: GoogleMapsRuntimeStatus;
+  message: string;
+  checkedAtIso: string | null;
+}
+
+export interface GooglePlacesCapabilityState {
+  status: GooglePlacesCapabilityStatus;
+  photosSupported: boolean;
   message: string;
   checkedAtIso: string | null;
 }
@@ -74,6 +91,64 @@ export interface GoogleMapsInstanceLike {
   setHeading?: (heading: number) => void;
   setTilt?: (tilt: number) => void;
   fitBounds?: (bounds: unknown, padding?: number | Record<string, number>) => void;
+}
+
+export interface GooglePlaceLocationLike {
+  lat: (() => number) | number;
+  lng: (() => number) | number;
+}
+
+export interface GooglePlacePhotoAttributionLike {
+  displayName?: string | null;
+  uri?: string | null;
+  photoURI?: string | null;
+}
+
+export interface GooglePlacePhotoLike {
+  getURI?: (opts?: { maxWidth?: number; maxHeight?: number }) => string;
+  authorAttributions?: GooglePlacePhotoAttributionLike[] | null;
+}
+
+export interface GooglePlaceAttributionLike {
+  provider?: string | null;
+  providerURI?: string | null;
+}
+
+export interface GooglePlaceInstanceLike {
+  id?: string | null;
+  displayName?: string | null;
+  formattedAddress?: string | null;
+  location?: GooglePlaceLocationLike | null;
+  primaryType?: string | null;
+  primaryTypeDisplayName?: string | null;
+  types?: string[] | null;
+  googleMapsURI?: string | null;
+  businessStatus?: string | null;
+  photos?: GooglePlacePhotoLike[] | null;
+  attributions?: GooglePlaceAttributionLike[] | null;
+  fetchFields?: (opts: { fields: string[] }) => Promise<{ place?: GooglePlaceInstanceLike } | void>;
+}
+
+export interface GooglePlacesLibraryLike {
+  Place: {
+    new (opts: { id: string; requestedLanguage?: string; requestedRegion?: string }): GooglePlaceInstanceLike;
+    searchByText: (request: Record<string, unknown>) => Promise<{ places?: GooglePlaceInstanceLike[] }>;
+    searchNearby: (request: Record<string, unknown>) => Promise<{ places?: GooglePlaceInstanceLike[] }>;
+  };
+  AutocompleteSuggestion?: {
+    fetchAutocompleteSuggestions: (request: Record<string, unknown>) => Promise<{
+      suggestions?: Array<{
+        placePrediction?: {
+          placeId?: string;
+          text?: { toString: () => string } | string;
+          mainText?: { text?: string } | string;
+          secondaryText?: { text?: string } | string;
+          toPlace: () => GooglePlaceInstanceLike;
+        };
+      }>;
+    }>;
+  };
+  AutocompleteSessionToken?: new () => unknown;
 }
 
 export interface GoogleMapsGlobalApi {
@@ -151,6 +226,7 @@ export interface GoogleMapsGlobalApi {
         gmpClickable?: boolean;
       }) => GoogleMapsAdvancedMarkerLike;
     };
+    places?: Partial<GooglePlacesLibraryLike>;
   };
 }
 
@@ -173,7 +249,8 @@ export interface LoadedGoogleMapsBundle {
 
 const DEFAULT_SCRIPT_TIMEOUT_MS = 10000;
 const CALLBACK_NAME = '__uatGoogleMapsInitCallback';
-const SCRIPT_SELECTOR = 'script[data-uat-gmaps-loader="true"], script[src*="maps.googleapis.com/maps/api/js"]';
+const SCRIPT_SELECTOR =
+  'script[data-uat-gmaps-loader="true"], script[src*="maps.googleapis.com/maps/api/js"]';
 
 let currentState: GoogleMapsLoaderState = {
   status: 'idle',
@@ -181,13 +258,22 @@ let currentState: GoogleMapsLoaderState = {
   checkedAtIso: null,
 };
 
+let currentPlacesState: GooglePlacesCapabilityState = {
+  status: 'unknown',
+  photosSupported: false,
+  message: 'Google Places capability has not been checked yet.',
+  checkedAtIso: null,
+};
+
 let inFlightPromise: Promise<LoadedGoogleMapsBundle> | null = null;
 let cachedReadyBundle: LoadedGoogleMapsBundle | null = null;
+let cachedPlacesLib: GooglePlacesLibraryLike | null = null;
 let lastLoadedKey = '';
 let authHookInstalled = false;
 let consoleObserverInstalled = false;
 let originalConsoleError: ((...args: unknown[]) => void) | null = null;
 const listeners = new Set<(state: GoogleMapsLoaderState) => void>();
+const placesListeners = new Set<(state: GooglePlacesCapabilityState) => void>();
 
 function notifyListeners(next: GoogleMapsLoaderState) {
   currentState = next;
@@ -200,8 +286,23 @@ function notifyListeners(next: GoogleMapsLoaderState) {
   }
 }
 
+function notifyPlacesListeners(next: GooglePlacesCapabilityState) {
+  currentPlacesState = next;
+  for (const cb of placesListeners) {
+    try {
+      cb(next);
+    } catch {
+      // Ignore subscriber failure
+    }
+  }
+}
+
 export function getGoogleMapsLoaderState(): GoogleMapsLoaderState {
   return currentState;
+}
+
+export function getGooglePlacesCapabilityState(): GooglePlacesCapabilityState {
+  return currentPlacesState;
 }
 
 export function subscribeGoogleMapsStatus(
@@ -210,6 +311,15 @@ export function subscribeGoogleMapsStatus(
   listeners.add(cb);
   return () => {
     listeners.delete(cb);
+  };
+}
+
+export function subscribeGooglePlacesCapability(
+  cb: (state: GooglePlacesCapabilityState) => void,
+): () => void {
+  placesListeners.add(cb);
+  return () => {
+    placesListeners.delete(cb);
   };
 }
 
@@ -246,6 +356,111 @@ function classifyGoogleErrorText(text: string): {
   return null;
 }
 
+export function classifyGooglePlacesError(err: unknown): {
+  status: GooglePlacesCapabilityStatus;
+  message: string;
+  haltQueries: boolean;
+} {
+  const raw =
+    typeof err === 'string'
+      ? err
+      : err instanceof Error
+        ? `${err.name} ${err.message}`
+        : typeof err === 'object' && err !== null
+          ? JSON.stringify(err)
+          : String(err ?? '');
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('resource_exhausted') ||
+    lower.includes('over_query_limit') ||
+    lower.includes('429') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    return {
+      status: 'quota_error',
+      message:
+        'Google Places API quota or rate limit exceeded. Community Google search is paused cleanly; verified UAT campus search remains available.',
+      haltQueries: true,
+    };
+  }
+
+  if (
+    lower.includes('has not been used') ||
+    lower.includes('is disabled') ||
+    lower.includes('places api (new)') ||
+    lower.includes('legacyapinots') ||
+    lower.includes('apinotactivated') ||
+    lower.includes('places_api')
+  ) {
+    return {
+      status: 'disabled_api',
+      message:
+        'Places API (New) is not enabled for this Google Maps API key. Verified UAT campus search remains active.',
+      haltQueries: true,
+    };
+  }
+
+  if (
+    lower.includes('permission_denied') ||
+    lower.includes('request_denied') ||
+    lower.includes('403') ||
+    lower.includes('forbidden') ||
+    lower.includes('referer') ||
+    lower.includes('invalid key') ||
+    lower.includes('api key not valid') ||
+    lower.includes('billing')
+  ) {
+    return {
+      status: 'permission_denied',
+      message:
+        'Google Places API denied access for this key or domain referrer. Community Places search is paused cleanly.',
+      haltQueries: true,
+    };
+  }
+
+  if (lower.includes('invalid_argument') || lower.includes('400')) {
+    return {
+      status: 'invalid_request',
+      message:
+        'Google Places rejected a malformed search parameter. Adjust the search query or boundary and try again.',
+      haltQueries: false,
+    };
+  }
+
+  return {
+    status: 'unavailable',
+    message:
+      'Google Places service is temporarily unreachable. Verified UAT campus search remains operational.',
+    haltQueries: false,
+  };
+}
+
+export function reportGooglePlacesRuntimeError(err: unknown): GooglePlacesCapabilityState {
+  const classified = classifyGooglePlacesError(err);
+  const next: GooglePlacesCapabilityState = {
+    status: classified.status,
+    photosSupported: classified.status === 'ready' ? currentPlacesState.photosSupported : false,
+    message: classified.message,
+    checkedAtIso: new Date().toISOString(),
+  };
+  if (classified.haltQueries) {
+    cachedPlacesLib = null;
+  }
+  notifyPlacesListeners(next);
+  return next;
+}
+
+export function markGooglePlacesPhotosUnsupported() {
+  if (!currentPlacesState.photosSupported) return;
+  notifyPlacesListeners({
+    ...currentPlacesState,
+    photosSupported: false,
+    checkedAtIso: new Date().toISOString(),
+  });
+}
+
 function installErrorObservers() {
   if (typeof window === 'undefined') return;
 
@@ -269,6 +484,12 @@ function installErrorObservers() {
           'Google Maps authentication failed (check API key, HTTP referrer restrictions, billing, or Maps JavaScript API activation). Falling back to Standard OpenStreetMap.',
         checkedAtIso: new Date().toISOString(),
       });
+      notifyPlacesListeners({
+        status: 'permission_denied',
+        photosSupported: false,
+        message: 'Google Places unavailable because Google Maps key authentication failed.',
+        checkedAtIso: new Date().toISOString(),
+      });
     };
   }
 
@@ -283,6 +504,12 @@ function installErrorObservers() {
       if (classified) {
         notifyListeners({
           status: classified.status,
+          message: classified.message,
+          checkedAtIso: new Date().toISOString(),
+        });
+        notifyPlacesListeners({
+          status: classified.status === 'quota_error' ? 'quota_error' : 'permission_denied',
+          photosSupported: false,
           message: classified.message,
           checkedAtIso: new Date().toISOString(),
         });
@@ -399,6 +626,12 @@ export async function loadGoogleMapsApi(
       message: msg,
       checkedAtIso: new Date().toISOString(),
     });
+    notifyPlacesListeners({
+      status: trimmedKey ? 'permission_denied' : 'unconfigured',
+      photosSupported: false,
+      message: msg,
+      checkedAtIso: new Date().toISOString(),
+    });
     return {
       ok: false,
       status: trimmedKey ? 'auth_error' : 'unconfigured',
@@ -496,7 +729,6 @@ export async function loadGoogleMapsApi(
     }, timeoutMs);
 
     const resolveAfterTick = () => {
-      // Allow a brief tick so immediate gm_authFailure/console errors settle
       window.setTimeout(() => {
         void resolveLibraries().then((bundle) => {
           if (!bundle.ok) {
@@ -579,6 +811,102 @@ export async function loadGoogleMapsApi(
 }
 
 /**
+ * Loads the modern Places API (New) library (`google.maps.importLibrary('places')`)
+ * without assuming Places is enabled just because core Maps initialized.
+ * Halts cleanly when latched in a non-retryable auth/disabled/quota error state.
+ */
+export async function loadGooglePlacesLibrary(apiKey: string): Promise<{
+  ok: boolean;
+  placesLib: GooglePlacesLibraryLike | null;
+  capability: GooglePlacesCapabilityState;
+}> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey || !isValidGoogleMapsApiKey(trimmedKey)) {
+    const cap: GooglePlacesCapabilityState = {
+      status: trimmedKey ? 'permission_denied' : 'unconfigured',
+      photosSupported: false,
+      message: trimmedKey
+        ? 'Google Maps API key format is invalid; Google Places is disabled.'
+        : 'Optional VITE_GOOGLE_MAPS_API_KEY is not configured.',
+      checkedAtIso: new Date().toISOString(),
+    };
+    notifyPlacesListeners(cap);
+    return { ok: false, placesLib: null, capability: cap };
+  }
+
+  // Circuit breaker: prevent infinite retries when Places API is disabled, denied, or exhausted
+  if (
+    lastLoadedKey === trimmedKey &&
+    (currentPlacesState.status === 'disabled_api' ||
+      currentPlacesState.status === 'permission_denied' ||
+      currentPlacesState.status === 'quota_error')
+  ) {
+    return { ok: false, placesLib: null, capability: currentPlacesState };
+  }
+
+  const mapsBundle = await loadGoogleMapsApi(trimmedKey);
+  if (!mapsBundle.ok || !mapsBundle.gmaps) {
+    const mappedStatus: GooglePlacesCapabilityStatus =
+      mapsBundle.status === 'quota_error'
+        ? 'quota_error'
+        : mapsBundle.status === 'auth_error'
+          ? 'permission_denied'
+          : 'unavailable';
+    const cap: GooglePlacesCapabilityState = {
+      status: mappedStatus,
+      photosSupported: false,
+      message: mapsBundle.message,
+      checkedAtIso: new Date().toISOString(),
+    };
+    notifyPlacesListeners(cap);
+    return { ok: false, placesLib: null, capability: cap };
+  }
+
+  if (cachedPlacesLib && lastLoadedKey === trimmedKey && currentPlacesState.status === 'ready') {
+    return { ok: true, placesLib: cachedPlacesLib, capability: currentPlacesState };
+  }
+
+  const gmaps = mapsBundle.gmaps;
+  let resolvedPlaces: Partial<GooglePlacesLibraryLike> | null = gmaps.places ?? null;
+
+  if (typeof gmaps.importLibrary === 'function') {
+    try {
+      resolvedPlaces = (await gmaps.importLibrary('places')) as Partial<GooglePlacesLibraryLike>;
+    } catch (err) {
+      const cap = reportGooglePlacesRuntimeError(err);
+      return { ok: false, placesLib: null, capability: cap };
+    }
+  }
+
+  const hasModernPlaces =
+    Boolean(resolvedPlaces?.Place) &&
+    typeof resolvedPlaces?.Place?.searchByText === 'function' &&
+    typeof resolvedPlaces?.Place?.searchNearby === 'function';
+
+  if (!hasModernPlaces || !resolvedPlaces?.Place) {
+    const cap: GooglePlacesCapabilityState = {
+      status: 'disabled_api',
+      photosSupported: false,
+      message:
+        'Modern Google Places API (New) library (`Place.searchByText` / `searchNearby`) is unavailable for this key or browser session.',
+      checkedAtIso: new Date().toISOString(),
+    };
+    notifyPlacesListeners(cap);
+    return { ok: false, placesLib: null, capability: cap };
+  }
+
+  cachedPlacesLib = resolvedPlaces as GooglePlacesLibraryLike;
+  const cap: GooglePlacesCapabilityState = {
+    status: 'ready',
+    photosSupported: true,
+    message: 'Google Places API (New) library initialized and ready for bounded community discovery.',
+    checkedAtIso: new Date().toISOString(),
+  };
+  notifyPlacesListeners(cap);
+  return { ok: true, placesLib: cachedPlacesLib, capability: cap };
+}
+
+/**
  * Explicitly probes Google Maps script initialization & authentication for System Health checks.
  */
 export async function probeGoogleMapsAvailability(
@@ -605,11 +933,57 @@ export async function probeGoogleMapsAvailability(
 }
 
 /**
+ * Probes Google Places library & live Places API (New) readiness for System Health checks.
+ * Optionally performs a zero-noise bounded verification when requested.
+ */
+export async function probeGooglePlacesAvailability(
+  apiKey: string,
+  options?: { verifyLiveSearch?: boolean; center?: { lat: number; lng: number } },
+): Promise<GooglePlacesCapabilityState> {
+  const { ok, placesLib, capability } = await loadGooglePlacesLibrary(apiKey);
+  if (!ok || !placesLib) {
+    return capability;
+  }
+
+  if (!options?.verifyLiveSearch) {
+    return capability;
+  }
+
+  const center = options.center ?? { lat: 5.1072, lng: 6.1355 };
+  try {
+    await placesLib.Place.searchByText({
+      textQuery: 'University of Africa',
+      fields: ['id', 'displayName', 'location'],
+      maxResultCount: 1,
+      locationRestriction: {
+        north: center.lat + 0.03,
+        south: center.lat - 0.03,
+        east: center.lng + 0.03,
+        west: center.lng - 0.03,
+      },
+      internalUsageAttributionIds: ['gmp_mcp_codeassist_v1_aistudio'],
+    });
+
+    const verified: GooglePlacesCapabilityState = {
+      status: 'ready',
+      photosSupported: true,
+      message: 'Google Places API (New) verified live with bounded place search.',
+      checkedAtIso: new Date().toISOString(),
+    };
+    notifyPlacesListeners(verified);
+    return verified;
+  } catch (err) {
+    return reportGooglePlacesRuntimeError(err);
+  }
+}
+
+/**
  * Resets internal loader state cleanly for isolated unit/integration tests.
  */
 export function resetGoogleMapsLoaderForTests() {
   inFlightPromise = null;
   cachedReadyBundle = null;
+  cachedPlacesLib = null;
   lastLoadedKey = '';
   if (consoleObserverInstalled && originalConsoleError) {
     console.error = originalConsoleError;
@@ -620,6 +994,12 @@ export function resetGoogleMapsLoaderForTests() {
   currentState = {
     status: 'idle',
     message: 'Google Maps script has not been requested yet.',
+    checkedAtIso: null,
+  };
+  currentPlacesState = {
+    status: 'unknown',
+    photosSupported: false,
+    message: 'Google Places capability has not been checked yet.',
     checkedAtIso: null,
   };
 }

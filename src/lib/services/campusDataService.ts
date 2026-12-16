@@ -1,4 +1,5 @@
 import { normalizeSafeStoragePath, STORAGE_BUCKETS } from '../../config/storage';
+import { isCommunityDiscoveryOperational } from '../geospatial/polygonCoverage';
 import {
   mapRawEdgeRowToGraphEdge,
   type GraphEdge,
@@ -18,6 +19,10 @@ export type PhotoRow = Database['public']['Tables']['location_photos']['Row'];
 export type AppSettingsRow = Database['public']['Tables']['application_settings']['Row'];
 export type PublicRouteClosureRow = Database['public']['Tables']['route_closures']['Row'];
 export type SiteMediaAssetRow = Database['public']['Tables']['site_media_assets']['Row'];
+export type CoverageBoundaryRow =
+  Database['public']['Tables']['coverage_boundaries']['Row'];
+export type CommunityPlaceCurationRow =
+  Database['public']['Tables']['community_place_curations']['Row'];
 
 export interface PublicSiteMediaRecord extends SiteMediaAssetRow {
   publicUrl: string;
@@ -61,6 +66,10 @@ export interface PublicDirectoryBundle {
   faculties: FacultyRow[];
   departments: DepartmentRow[];
   locations: PublicLocationRecord[];
+  campusBoundary: CoverageBoundaryRow | null;
+  communityBoundary: CoverageBoundaryRow | null;
+  communityCurations: CommunityPlaceCurationRow[];
+  communityDiscoveryOperational: boolean;
   error: string | null;
 }
 
@@ -81,6 +90,18 @@ export interface PublicNavigationGraphBundle {
   activeClosures: PublicRouteClosureRow[];
   activeClosedEdgeIds: Set<string>;
   error: string | null;
+}
+
+function isMissingPhase8aSchemaError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  const code = (err.code ?? '').toUpperCase();
+  const msg = (err.message ?? '').toLowerCase();
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('coverage_boundaries') ||
+    msg.includes('community_place_curations')
+  );
 }
 
 /**
@@ -112,6 +133,10 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
       faculties: [],
       departments: [],
       locations: [],
+      campusBoundary: null,
+      communityBoundary: null,
+      communityCurations: [],
+      communityDiscoveryOperational: false,
       error: null,
     };
   }
@@ -125,6 +150,8 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
       departmentsRes,
       locationsRes,
       photosRes,
+      boundariesRes,
+      curationsRes,
     ] = await Promise.all([
       supabase
         .from('campuses')
@@ -161,6 +188,11 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
         .eq('storage_bucket', STORAGE_BUCKETS.PUBLISHED)
         .order('is_primary', { ascending: false })
         .order('display_order', { ascending: true }),
+      supabase
+        .from('coverage_boundaries')
+        .select('*')
+        .eq('status', 'published'),
+      supabase.from('community_place_curations').select('*'),
     ]);
 
     const firstError =
@@ -182,6 +214,10 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
         faculties: [],
         departments: [],
         locations: [],
+        campusBoundary: null,
+        communityBoundary: null,
+        communityCurations: [],
+        communityDiscoveryOperational: false,
         error: mapped.userMessage,
       };
     }
@@ -212,6 +248,8 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
 
       return {
         ...loc,
+        coverage_scope: loc.coverage_scope ?? 'campus',
+        google_place_id: loc.google_place_id ?? null,
         category_name: cat?.name ?? 'Campus Facility',
         category_slug: cat?.slug ?? 'other-facilities',
         faculty_name: fac?.name ?? null,
@@ -226,6 +264,26 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
       };
     });
 
+    // Optional Phase 8A tables degrade gracefully if migration 0011 hasn't been applied yet
+    const boundaries = !boundariesRes.error || isMissingPhase8aSchemaError(boundariesRes.error)
+      ? (boundariesRes.data ?? [])
+      : [];
+    const curations = !curationsRes.error || isMissingPhase8aSchemaError(curationsRes.error)
+      ? (curationsRes.data ?? [])
+      : [];
+
+    const campusBoundary =
+      boundaries.find((b) => b.area_scope === 'campus' && b.status === 'published') ?? null;
+    const communityBoundary =
+      boundaries.find((b) => b.area_scope === 'community' && b.status === 'published') ?? null;
+    const globalDiscoverySetting =
+      settingsRes.data?.community_discovery_enabled !== false;
+
+    const communityDiscoveryOperational = isCommunityDiscoveryOperational(
+      communityBoundary,
+      globalDiscoverySetting,
+    );
+
     return {
       configured: true,
       campus: campusRes.data ?? null,
@@ -234,6 +292,10 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
       faculties,
       departments,
       locations,
+      campusBoundary,
+      communityBoundary,
+      communityCurations: curations,
+      communityDiscoveryOperational,
       error: null,
     };
   } catch (err) {
@@ -245,6 +307,10 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
       faculties: [],
       departments: [],
       locations: [],
+      campusBoundary: null,
+      communityBoundary: null,
+      communityCurations: [],
+      communityDiscoveryOperational: false,
       error: mapSupabaseError(err, 'load public campus directory').userMessage,
     };
   }
@@ -468,5 +534,3 @@ export async function fetchPublicSiteMedia(): Promise<PublicSiteMediaRecord[]> {
     return [];
   }
 }
-
-
