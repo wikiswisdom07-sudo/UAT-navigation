@@ -66,41 +66,41 @@ export const PUBLIC_VISITOR_TOUR_STEPS: readonly GuidedTourStep[] = [
     id: 'welcome',
     title: 'Welcome to UAT Campus Map',
     description:
-      'This map helps students, staff, parents, and visitors find faculties, departments, lecture halls, offices, and walking directions across Toru-Orua.',
+      'Explore buildings, faculties, departments, and walking paths across Toru-Orua. Tap any marker or search at the top to begin.',
   },
   {
     id: 'search',
     title: 'Search Any Building or Department',
     description:
-      'Type the name or abbreviation of any faculty, department, office, or campus service to find it quickly.',
+      'Type the name or abbreviation of any faculty, department, office, or campus service inside the floating search bar.',
     targetSelector: '[data-tour-target="public-search-box"]',
   },
   {
-    id: 'start-point',
-    title: 'Choose Where You Are',
+    id: 'categories',
+    title: 'Filter Places by Category',
     description:
-      'Under "Where are you?", choose your current GPS location, pick a campus gate, or search for the building you are standing near.',
-    targetSelector: '[data-tour-target="public-where-are-you"]',
-  },
-  {
-    id: 'destination',
-    title: 'Choose Where You Are Going',
-    description:
-      'Pick your destination building or department and tap "Get Walking Directions" to see the verified footpath.',
-    targetSelector: '[data-tour-target="public-where-going"]',
+      'Swipe or tap the category strip beside the search bar to highlight only faculties, departments, libraries, hostels, or services.',
+    targetSelector: '[data-tour-target="public-category-strip"]',
   },
   {
     id: 'directions',
-    title: 'Follow Walking Directions',
+    title: 'Get Walking Directions',
     description:
-      'When a verified walking path is ready, you can see the distance, estimated walking time, and tap "Start Navigation" for live guidance.',
-    targetSelector: '[data-tour-target="public-directions-action"]',
+      'Tap the Directions button next to Search to pick "Where are you?" and "Where are you going?" and start guided walking navigation.',
+    targetSelector: '[data-tour-target="public-directions-btn"]',
+  },
+  {
+    id: 'layers',
+    title: 'Switch Map Views',
+    description:
+      'Open Layers in the bottom corner to switch between Standard Map, Campus Only view, or optional satellite/terrain layers when enabled.',
+    targetSelector: '[data-tour-target="map-layers-btn"]',
   },
   {
     id: 'building-info',
-    title: 'See Photos & Entrance Help',
+    title: 'Preview Photos & Entrance Help',
     description:
-      'Select any campus place to view its entrance instructions, floor or room details, and verified photos before you arrive.',
+      'Tap any pin on the map to open its preview card with building photos, entrance instructions, walking directions, and shareable links.',
     targetSelector: '[data-tour-target="public-place-card"]',
   },
 ];

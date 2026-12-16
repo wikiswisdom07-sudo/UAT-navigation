@@ -1,9 +1,17 @@
 import {
+  inferImageContentTypeFromPath,
+  isValidStorageBucket,
+  normalizeSafeStoragePath,
+  SIGNED_DRAFT_URL_TTL_SECONDS,
+  STORAGE_BUCKETS,
+} from '../../config/storage';
+import {
   buildUniquePhotoPath,
   buildUniqueSiteMediaPath,
   validateAndStripExifImage,
 } from '../media/imageProcessor';
 import { getSupabaseClient } from '../supabase/client';
+import { mapSupabaseError } from '../supabase/errorMapper';
 import type {
   AdminRole,
   Database,
@@ -40,9 +48,46 @@ export interface AdminDashboardSnapshot {
 function requireClient() {
   const client = getSupabaseClient();
   if (!client) {
-    throw new Error('Supabase is not configured.');
+    throw mapSupabaseError(
+      new Error('Supabase is not configured.'),
+      'connect to Supabase',
+    );
   }
   return client;
+}
+
+function isStorageNotFoundError(err: { message?: string; statusCode?: string | number }): boolean {
+  const msg = (err.message ?? '').toLowerCase();
+  const code = String(err.statusCode ?? '');
+  return code === '404' || msg.includes('not found') || msg.includes('not_found');
+}
+
+async function resolveAdminPreviewUrl(
+  storageBucket: string,
+  storagePath: string,
+): Promise<string | null> {
+  const supabase = requireClient();
+  if (!isValidStorageBucket(storageBucket)) {
+    return null;
+  }
+  try {
+    const safePath = normalizeSafeStoragePath(storagePath);
+    if (storageBucket === STORAGE_BUCKETS.PUBLISHED) {
+      const { data } = supabase.storage
+        .from(STORAGE_BUCKETS.PUBLISHED)
+        .getPublicUrl(safePath);
+      return data.publicUrl ?? null;
+    }
+    const { data, error } = await supabase.storage
+      .from(STORAGE_BUCKETS.DRAFT)
+      .createSignedUrl(safePath, SIGNED_DRAFT_URL_TTL_SECONDS);
+    if (error) {
+      return null;
+    }
+    return data?.signedUrl ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchAdminDashboardSnapshot(): Promise<AdminDashboardSnapshot> {
@@ -95,6 +140,20 @@ export async function fetchAdminDashboardSnapshot(): Promise<AdminDashboardSnaps
       .limit(8),
   ]);
 
+  const firstError =
+    publishedRes.error ||
+    draftRes.error ||
+    reviewRes.error ||
+    facultiesRes.error ||
+    departmentsRes.error ||
+    photosRes.error ||
+    recentLocRes.error ||
+    recentLogsRes.error;
+
+  if (firstError) {
+    throw mapSupabaseError(firstError, 'load admin dashboard counts');
+  }
+
   return {
     publishedLocations: publishedRes.count ?? 0,
     draftLocations: draftRes.count ?? 0,
@@ -128,6 +187,17 @@ export async function fetchAdminReferenceData(): Promise<{
       supabase.from('campus_locations').select('*').order('updated_at', { ascending: false }),
     ]);
 
+  const firstError =
+    campusesRes.error ||
+    facultiesRes.error ||
+    departmentsRes.error ||
+    categoriesRes.error ||
+    locationsRes.error;
+
+  if (firstError) {
+    throw mapSupabaseError(firstError, 'load campus reference data');
+  }
+
   return {
     campuses: campusesRes.data ?? [],
     faculties: facultiesRes.data ?? [],
@@ -135,6 +205,20 @@ export async function fetchAdminReferenceData(): Promise<{
     categories: categoriesRes.data ?? [],
     locations: locationsRes.data ?? [],
   };
+}
+
+export async function fetchGpsPolicySettingsAdmin(): Promise<AppSettingsRow | null> {
+  const supabase = requireClient();
+  const { data, error } = await supabase
+    .from('application_settings')
+    .select('*')
+    .eq('id', 1)
+    .maybeSingle();
+
+  if (error) {
+    throw mapSupabaseError(error, 'load GPS field mapping settings');
+  }
+  return data ?? null;
 }
 
 export async function fetchLocationByIdAdmin(id: string): Promise<{
@@ -159,19 +243,16 @@ export async function fetchLocationByIdAdmin(id: string): Promise<{
       .order('display_order', { ascending: true }),
   ]);
 
+  const firstError = locRes.error || entrancesRes.error || photosRes.error;
+  if (firstError) {
+    throw mapSupabaseError(firstError, 'load location details');
+  }
+
   const photos = await Promise.all(
-    (photosRes.data ?? []).map(async (photo) => {
-      if (photo.storage_bucket === 'campus-photos-published') {
-        const { data } = supabase.storage
-          .from('campus-photos-published')
-          .getPublicUrl(photo.storage_path);
-        return { ...photo, previewUrl: data.publicUrl ?? null };
-      }
-      const { data } = await supabase.storage
-        .from('campus-photos-draft')
-        .createSignedUrl(photo.storage_path, 3600);
-      return { ...photo, previewUrl: data?.signedUrl ?? null };
-    }),
+    (photosRes.data ?? []).map(async (photo) => ({
+      ...photo,
+      previewUrl: await resolveAdminPreviewUrl(photo.storage_bucket, photo.storage_path),
+    })),
   );
 
   return {
@@ -227,7 +308,7 @@ export async function saveLocationAdmin(
       .single();
 
     if (error) {
-      throw new Error(error.message);
+      throw mapSupabaseError(error, 'update campus location');
     }
     return data;
   }
@@ -244,7 +325,7 @@ export async function saveLocationAdmin(
     .single();
 
   if (error) {
-    throw new Error(error.message);
+    throw mapSupabaseError(error, 'create campus location');
   }
   return data;
 }
@@ -266,7 +347,7 @@ export async function addEntranceAdmin(input: {
     .select('*')
     .single();
   if (error) {
-    throw new Error(error.message);
+    throw mapSupabaseError(error, 'add building entrance');
   }
   return data;
 }
@@ -282,7 +363,7 @@ export async function updateEntranceStatusAdmin(
     .update({ verification_status, access_type })
     .eq('id', entranceId);
   if (error) {
-    throw new Error(error.message);
+    throw mapSupabaseError(error, 'update entrance verification status');
   }
 }
 
@@ -299,7 +380,7 @@ export async function uploadCampusPhotoAdmin(params: {
   const supabase = requireClient();
   const processed = await validateAndStripExifImage(params.file);
   const storagePath = buildUniquePhotoPath(params.locationId, processed.extension);
-  const bucket = 'campus-photos-draft';
+  const bucket = STORAGE_BUCKETS.DRAFT;
 
   const { error: uploadError } = await supabase.storage
     .from(bucket)
@@ -309,7 +390,9 @@ export async function uploadCampusPhotoAdmin(params: {
     });
 
   if (uploadError) {
-    throw new Error(`Storage upload failed: ${uploadError.message}`);
+    throw mapSupabaseError(uploadError, 'upload photograph to draft storage', {
+      isStorage: true,
+    });
   }
 
   const { data: photoRow, error: insertError } = await supabase
@@ -331,8 +414,12 @@ export async function uploadCampusPhotoAdmin(params: {
 
   if (insertError) {
     // Cleanup orphaned storage file on metadata insert failure
-    await supabase.storage.from(bucket).remove([storagePath]);
-    throw new Error(`Photo metadata save failed: ${insertError.message}`);
+    try {
+      await supabase.storage.from(bucket).remove([storagePath]);
+    } catch {
+      // Best-effort cleanup
+    }
+    throw mapSupabaseError(insertError, 'save photograph database record');
   }
 
   return photoRow;
@@ -340,49 +427,72 @@ export async function uploadCampusPhotoAdmin(params: {
 
 export async function publishCampusPhotoAdmin(photo: PhotoRow): Promise<void> {
   const supabase = requireClient();
+  const safePath = normalizeSafeStoragePath(photo.storage_path);
 
-  if (photo.storage_bucket === 'campus-photos-published') {
+  if (photo.storage_bucket === STORAGE_BUCKETS.PUBLISHED) {
     const { error } = await supabase
       .from('location_photos')
       .update({ publication_status: 'published' })
       .eq('id', photo.id);
-    if (error) throw new Error(error.message);
+    if (error) {
+      throw mapSupabaseError(error, 'publish location photograph');
+    }
     return;
   }
 
   const { data: fileBlob, error: downloadError } = await supabase.storage
     .from(photo.storage_bucket)
-    .download(photo.storage_path);
+    .download(safePath);
 
   if (downloadError || !fileBlob) {
-    throw new Error(downloadError?.message ?? 'Could not retrieve draft image file.');
+    throw mapSupabaseError(
+      downloadError ?? new Error('Could not retrieve draft image file.'),
+      'download draft photograph for publishing',
+      { isStorage: true },
+    );
   }
 
+  const contentType = inferImageContentTypeFromPath(safePath, fileBlob.type);
+
   const { error: pubUploadErr } = await supabase.storage
-    .from('campus-photos-published')
-    .upload(photo.storage_path, fileBlob, {
-      contentType: fileBlob.type || 'image/webp',
-      upsert: true,
+    .from(STORAGE_BUCKETS.PUBLISHED)
+    .upload(safePath, fileBlob, {
+      contentType,
+      upsert: false,
     });
 
   if (pubUploadErr) {
-    throw new Error(`Failed to copy photo to published bucket: ${pubUploadErr.message}`);
+    const msg = (pubUploadErr.message ?? '').toLowerCase();
+    const alreadyExists = msg.includes('already exists') || String((pubUploadErr as { statusCode?: unknown }).statusCode ?? '') === '409';
+    if (!alreadyExists) {
+      throw mapSupabaseError(pubUploadErr, 'copy photograph to published bucket', {
+        isStorage: true,
+      });
+    }
   }
 
   const { error: updateErr } = await supabase
     .from('location_photos')
     .update({
-      storage_bucket: 'campus-photos-published',
+      storage_bucket: STORAGE_BUCKETS.PUBLISHED,
       publication_status: 'published',
     })
     .eq('id', photo.id);
 
   if (updateErr) {
-    await supabase.storage.from('campus-photos-published').remove([photo.storage_path]);
-    throw new Error(updateErr.message);
+    try {
+      await supabase.storage.from(STORAGE_BUCKETS.PUBLISHED).remove([safePath]);
+    } catch {
+      // Best-effort rollback of published copy while keeping draft intact
+    }
+    throw mapSupabaseError(updateErr, 'update photograph status to published');
   }
 
-  await supabase.storage.from('campus-photos-draft').remove([photo.storage_path]);
+  try {
+    await supabase.storage.from(STORAGE_BUCKETS.DRAFT).remove([safePath]);
+  } catch {
+    // Non-fatal: live DB record and published image are already in place
+  }
 }
 
 export async function setPrimaryPhotoAdmin(
@@ -390,20 +500,27 @@ export async function setPrimaryPhotoAdmin(
   photoId: string,
 ): Promise<void> {
   const supabase = requireClient();
-  const { data: prevPrimary } = await supabase
+  const { data: prevPrimary, error: prevError } = await supabase
     .from('location_photos')
     .select('id')
     .eq('location_id', locationId)
     .eq('is_primary', true)
+    .neq('publication_status', 'archived')
     .maybeSingle();
 
-  const { error: clearError } = await supabase
-    .from('location_photos')
-    .update({ is_primary: false })
-    .eq('location_id', locationId);
+  if (prevError) {
+    throw mapSupabaseError(prevError, 'check existing primary photograph');
+  }
 
-  if (clearError) {
-    throw new Error(clearError.message);
+  if (prevPrimary?.id && prevPrimary.id !== photoId) {
+    const { error: clearError } = await supabase
+      .from('location_photos')
+      .update({ is_primary: false })
+      .eq('id', prevPrimary.id);
+
+    if (clearError) {
+      throw mapSupabaseError(clearError, 'clear previous primary photograph');
+    }
   }
 
   const { error: setError } = await supabase
@@ -412,13 +529,17 @@ export async function setPrimaryPhotoAdmin(
     .eq('id', photoId);
 
   if (setError) {
-    if (prevPrimary?.id) {
-      await supabase
-        .from('location_photos')
-        .update({ is_primary: true })
-        .eq('id', prevPrimary.id);
+    if (prevPrimary?.id && prevPrimary.id !== photoId) {
+      try {
+        await supabase
+          .from('location_photos')
+          .update({ is_primary: true })
+          .eq('id', prevPrimary.id);
+      } catch {
+        // Best-effort restore
+      }
     }
-    throw new Error(setError.message);
+    throw mapSupabaseError(setError, 'set primary photograph');
   }
 }
 
@@ -430,10 +551,20 @@ export async function deletePhotoAdmin(photo: PhotoRow): Promise<void> {
     .eq('id', photo.id);
 
   if (dbError) {
-    throw new Error(dbError.message);
+    throw mapSupabaseError(dbError, 'delete photograph database record');
   }
 
-  await supabase.storage.from(photo.storage_bucket).remove([photo.storage_path]);
+  if (isValidStorageBucket(photo.storage_bucket)) {
+    const safePath = normalizeSafeStoragePath(photo.storage_path);
+    const { error: removeError } = await supabase.storage
+      .from(photo.storage_bucket)
+      .remove([safePath]);
+    if (removeError && !isStorageNotFoundError(removeError)) {
+      throw mapSupabaseError(removeError, 'remove photograph file from storage', {
+        isStorage: true,
+      });
+    }
+  }
 }
 
 export async function fetchAllPhotosAdmin(): Promise<
@@ -448,28 +579,19 @@ export async function fetchAllPhotosAdmin(): Promise<
     supabase.from('campus_locations').select('id, name'),
   ]);
 
+  const firstError = photosRes.error || locationsRes.error;
+  if (firstError) {
+    throw mapSupabaseError(firstError, 'load campus photographs');
+  }
+
   const locMap = new Map((locationsRes.data ?? []).map((l) => [l.id, l.name]));
 
   return Promise.all(
-    (photosRes.data ?? []).map(async (photo) => {
-      let previewUrl: string | null = null;
-      if (photo.storage_bucket === 'campus-photos-published') {
-        const { data } = supabase.storage
-          .from('campus-photos-published')
-          .getPublicUrl(photo.storage_path);
-        previewUrl = data.publicUrl ?? null;
-      } else {
-        const { data } = await supabase.storage
-          .from('campus-photos-draft')
-          .createSignedUrl(photo.storage_path, 3600);
-        previewUrl = data?.signedUrl ?? null;
-      }
-      return {
-        ...photo,
-        previewUrl,
-        locationName: locMap.get(photo.location_id) ?? 'Unknown location',
-      };
-    }),
+    (photosRes.data ?? []).map(async (photo) => ({
+      ...photo,
+      previewUrl: await resolveAdminPreviewUrl(photo.storage_bucket, photo.storage_path),
+      locationName: locMap.get(photo.location_id) ?? 'Unknown location',
+    })),
   );
 }
 
@@ -485,12 +607,12 @@ export async function saveFacultyAdmin(input: {
   if (input.id) {
     const { id, ...rest } = input;
     const { error } = await supabase.from('faculties').update(rest).eq('id', id);
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'update faculty');
     return;
   }
   const { id: _id, ...rest } = input;
   const { error } = await supabase.from('faculties').insert(rest);
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'create faculty');
 }
 
 export async function saveDepartmentAdmin(input: {
@@ -506,12 +628,12 @@ export async function saveDepartmentAdmin(input: {
   if (input.id) {
     const { id, ...rest } = input;
     const { error } = await supabase.from('departments').update(rest).eq('id', id);
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'update department');
     return;
   }
   const { id: _id, ...rest } = input;
   const { error } = await supabase.from('departments').insert(rest);
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'create department');
 }
 
 export async function saveCategoryAdmin(input: {
@@ -530,12 +652,12 @@ export async function saveCategoryAdmin(input: {
       .from('location_categories')
       .update(rest)
       .eq('id', id);
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'update location category');
     return;
   }
   const { id: _id, ...rest } = input;
   const { error } = await supabase.from('location_categories').insert(rest);
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'create location category');
 }
 
 export async function fetchAuditLogsAdmin(limit = 60): Promise<AuditLogRow[]> {
@@ -545,7 +667,7 @@ export async function fetchAuditLogsAdmin(limit = 60): Promise<AuditLogRow[]> {
     .select('*')
     .order('created_at', { ascending: false })
     .limit(limit);
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'load administrative audit log');
   return data ?? [];
 }
 
@@ -563,6 +685,12 @@ export async function fetchSettingsAndCampusAdmin(): Promise<{
       .select('*')
       .order('created_at', { ascending: true }),
   ]);
+
+  const firstError =
+    settingsRes.error || campusRes.error || membershipsRes.error;
+  if (firstError) {
+    throw mapSupabaseError(firstError, 'load portal settings and admin memberships');
+  }
 
   return {
     settings: settingsRes.data ?? null,
@@ -633,8 +761,8 @@ export async function updateCampusAndSettingsAdmin(params: {
       .eq('id', 1),
   ]);
 
-  if (campusRes.error) throw new Error(campusRes.error.message);
-  if (settingsRes.error) throw new Error(settingsRes.error.message);
+  if (campusRes.error) throw mapSupabaseError(campusRes.error, 'update campus record');
+  if (settingsRes.error) throw mapSupabaseError(settingsRes.error, 'update portal settings');
 }
 
 export async function updateMembershipRoleAdmin(
@@ -647,7 +775,7 @@ export async function updateMembershipRoleAdmin(
     .from('admin_memberships')
     .update({ role, is_active: isActive })
     .eq('id', membershipId);
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'update administrator permissions');
 }
 
 export type SiteMediaAssetWithPreview = SiteMediaAssetRow & {
@@ -663,23 +791,14 @@ export async function fetchSiteMediaAssetsAdmin(): Promise<SiteMediaAssetWithPre
     .order('created_at', { ascending: true });
 
   if (error) {
-    throw new Error(error.message);
+    throw mapSupabaseError(error, 'load website media slots');
   }
 
   return Promise.all(
-    (data ?? []).map(async (asset) => {
-      if (asset.storage_bucket === 'campus-photos-published') {
-        const { data: pubData } = supabase.storage
-          .from('campus-photos-published')
-          .getPublicUrl(asset.storage_path);
-        return { ...asset, previewUrl: pubData.publicUrl ?? null };
-      }
-
-      const { data: signedData } = await supabase.storage
-        .from('campus-photos-draft')
-        .createSignedUrl(asset.storage_path, 3600);
-      return { ...asset, previewUrl: signedData?.signedUrl ?? null };
-    }),
+    (data ?? []).map(async (asset) => ({
+      ...asset,
+      previewUrl: await resolveAdminPreviewUrl(asset.storage_bucket, asset.storage_path),
+    })),
   );
 }
 
@@ -697,13 +816,17 @@ export async function uploadSiteMediaAssetAdmin(params: {
   const supabase = requireClient();
   const processed = await validateAndStripExifImage(params.file);
   const storagePath = buildUniqueSiteMediaPath(params.slotKey, processed.extension);
-  const bucket = 'campus-photos-draft' as const;
+  const bucket = STORAGE_BUCKETS.DRAFT;
 
-  const { data: existing } = await supabase
+  const { data: existing, error: existingErr } = await supabase
     .from('site_media_assets')
     .select('*')
     .eq('slot_key', params.slotKey)
     .maybeSingle();
+
+  if (existingErr) {
+    throw mapSupabaseError(existingErr, 'check existing website image slot');
+  }
 
   const { error: uploadError } = await supabase.storage
     .from(bucket)
@@ -713,7 +836,9 @@ export async function uploadSiteMediaAssetAdmin(params: {
     });
 
   if (uploadError) {
-    throw new Error(`Storage upload failed: ${uploadError.message}`);
+    throw mapSupabaseError(uploadError, 'upload website image to draft storage', {
+      isStorage: true,
+    });
   }
 
   const payload = {
@@ -745,14 +870,29 @@ export async function uploadSiteMediaAssetAdmin(params: {
         .single();
 
   if (dbError || !savedRow) {
-    await supabase.storage.from(bucket).remove([storagePath]);
-    throw new Error(`Landing media save failed: ${dbError?.message ?? 'Unknown error'}`);
+    try {
+      await supabase.storage.from(bucket).remove([storagePath]);
+    } catch {
+      // Best-effort cleanup of orphaned draft upload; previous slot asset preserved
+    }
+    throw mapSupabaseError(
+      dbError ?? new Error('Unknown error'),
+      'save website image metadata',
+    );
   }
 
-  if (existing && existing.storage_path !== storagePath) {
-    await supabase.storage
-      .from(existing.storage_bucket)
-      .remove([existing.storage_path]);
+  if (
+    existing &&
+    existing.storage_path !== storagePath &&
+    isValidStorageBucket(existing.storage_bucket)
+  ) {
+    try {
+      await supabase.storage
+        .from(existing.storage_bucket)
+        .remove([normalizeSafeStoragePath(existing.storage_path)]);
+    } catch {
+      // Non-fatal cleanup of replaced object
+    }
   }
 
   return savedRow;
@@ -783,7 +923,7 @@ export async function updateSiteMediaMetadataAdmin(params: {
     .eq('id', params.id);
 
   if (error) {
-    throw new Error(error.message);
+    throw mapSupabaseError(error, 'update website image metadata');
   }
 }
 
@@ -791,8 +931,9 @@ export async function publishSiteMediaAssetAdmin(
   asset: SiteMediaAssetRow,
 ): Promise<void> {
   const supabase = requireClient();
+  const safePath = normalizeSafeStoragePath(asset.storage_path);
 
-  if (asset.storage_bucket === 'campus-photos-published') {
+  if (asset.storage_bucket === STORAGE_BUCKETS.PUBLISHED) {
     const { error } = await supabase
       .from('site_media_assets')
       .update({
@@ -800,93 +941,134 @@ export async function publishSiteMediaAssetAdmin(
         ...(asset.slot_key === 'universityCrest' ? { is_authorized: true } : {}),
       })
       .eq('id', asset.id);
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'publish website image');
     return;
   }
 
   const { data: fileBlob, error: downloadError } = await supabase.storage
     .from(asset.storage_bucket)
-    .download(asset.storage_path);
+    .download(safePath);
 
   if (downloadError || !fileBlob) {
-    throw new Error(downloadError?.message ?? 'Could not retrieve draft media file.');
+    throw mapSupabaseError(
+      downloadError ?? new Error('Could not retrieve draft media file.'),
+      'download draft website image for publishing',
+      { isStorage: true },
+    );
   }
 
+  const contentType = inferImageContentTypeFromPath(safePath, fileBlob.type);
+
   const { error: pubUploadErr } = await supabase.storage
-    .from('campus-photos-published')
-    .upload(asset.storage_path, fileBlob, {
-      contentType: fileBlob.type || 'image/webp',
-      upsert: true,
+    .from(STORAGE_BUCKETS.PUBLISHED)
+    .upload(safePath, fileBlob, {
+      contentType,
+      upsert: false,
     });
 
   if (pubUploadErr) {
-    throw new Error(`Failed to copy media to published bucket: ${pubUploadErr.message}`);
+    const msg = (pubUploadErr.message ?? '').toLowerCase();
+    const alreadyExists = msg.includes('already exists') || String((pubUploadErr as { statusCode?: unknown }).statusCode ?? '') === '409';
+    if (!alreadyExists) {
+      throw mapSupabaseError(pubUploadErr, 'copy website image to published bucket', {
+        isStorage: true,
+      });
+    }
   }
 
   const { error: updateErr } = await supabase
     .from('site_media_assets')
     .update({
-      storage_bucket: 'campus-photos-published',
+      storage_bucket: STORAGE_BUCKETS.PUBLISHED,
       publication_status: 'published',
       ...(asset.slot_key === 'universityCrest' ? { is_authorized: true } : {}),
     })
     .eq('id', asset.id);
 
   if (updateErr) {
-    await supabase.storage.from('campus-photos-published').remove([asset.storage_path]);
-    throw new Error(updateErr.message);
+    try {
+      await supabase.storage.from(STORAGE_BUCKETS.PUBLISHED).remove([safePath]);
+    } catch {
+      // Best-effort rollback
+    }
+    throw mapSupabaseError(updateErr, 'update website image status to published');
   }
 
-  await supabase.storage.from('campus-photos-draft').remove([asset.storage_path]);
+  try {
+    await supabase.storage.from(STORAGE_BUCKETS.DRAFT).remove([safePath]);
+  } catch {
+    // Non-fatal draft cleanup
+  }
 }
 
 export async function unpublishSiteMediaAssetAdmin(
   asset: SiteMediaAssetRow,
 ): Promise<void> {
   const supabase = requireClient();
+  const safePath = normalizeSafeStoragePath(asset.storage_path);
 
-  if (asset.storage_bucket === 'campus-photos-draft') {
+  if (asset.storage_bucket === STORAGE_BUCKETS.DRAFT) {
     const { error } = await supabase
       .from('site_media_assets')
       .update({ publication_status: 'draft' })
       .eq('id', asset.id);
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'unpublish website image');
     return;
   }
 
   const { data: fileBlob, error: downloadError } = await supabase.storage
-    .from('campus-photos-published')
-    .download(asset.storage_path);
+    .from(STORAGE_BUCKETS.PUBLISHED)
+    .download(safePath);
 
   if (downloadError || !fileBlob) {
-    throw new Error(downloadError?.message ?? 'Could not download published media file.');
+    throw mapSupabaseError(
+      downloadError ?? new Error('Could not download published media file.'),
+      'download published website image for unpublishing',
+      { isStorage: true },
+    );
   }
 
+  const contentType = inferImageContentTypeFromPath(safePath, fileBlob.type);
+
   const { error: draftUploadErr } = await supabase.storage
-    .from('campus-photos-draft')
-    .upload(asset.storage_path, fileBlob, {
-      contentType: fileBlob.type || 'image/webp',
-      upsert: true,
+    .from(STORAGE_BUCKETS.DRAFT)
+    .upload(safePath, fileBlob, {
+      contentType,
+      upsert: false,
     });
 
   if (draftUploadErr) {
-    throw new Error(`Failed to move media to draft bucket: ${draftUploadErr.message}`);
+    const msg = (draftUploadErr.message ?? '').toLowerCase();
+    const alreadyExists = msg.includes('already exists') || String((draftUploadErr as { statusCode?: unknown }).statusCode ?? '') === '409';
+    if (!alreadyExists) {
+      throw mapSupabaseError(draftUploadErr, 'move website image back to draft bucket', {
+        isStorage: true,
+      });
+    }
   }
 
   const { error: updateErr } = await supabase
     .from('site_media_assets')
     .update({
-      storage_bucket: 'campus-photos-draft',
+      storage_bucket: STORAGE_BUCKETS.DRAFT,
       publication_status: 'draft',
     })
     .eq('id', asset.id);
 
   if (updateErr) {
-    await supabase.storage.from('campus-photos-draft').remove([asset.storage_path]);
-    throw new Error(updateErr.message);
+    try {
+      await supabase.storage.from(STORAGE_BUCKETS.DRAFT).remove([safePath]);
+    } catch {
+      // Best-effort rollback
+    }
+    throw mapSupabaseError(updateErr, 'update website image status to draft');
   }
 
-  await supabase.storage.from('campus-photos-published').remove([asset.storage_path]);
+  try {
+    await supabase.storage.from(STORAGE_BUCKETS.PUBLISHED).remove([safePath]);
+  } catch {
+    // Non-fatal published cleanup
+  }
 }
 
 export async function deleteSiteMediaAssetAdmin(
@@ -899,9 +1081,19 @@ export async function deleteSiteMediaAssetAdmin(
     .eq('id', asset.id);
 
   if (dbError) {
-    throw new Error(dbError.message);
+    throw mapSupabaseError(dbError, 'delete website image record');
   }
 
-  await supabase.storage.from(asset.storage_bucket).remove([asset.storage_path]);
+  if (isValidStorageBucket(asset.storage_bucket)) {
+    const safePath = normalizeSafeStoragePath(asset.storage_path);
+    const { error: removeError } = await supabase.storage
+      .from(asset.storage_bucket)
+      .remove([safePath]);
+    if (removeError && !isStorageNotFoundError(removeError)) {
+      throw mapSupabaseError(removeError, 'remove website image file from storage', {
+        isStorage: true,
+      });
+    }
+  }
 }
 

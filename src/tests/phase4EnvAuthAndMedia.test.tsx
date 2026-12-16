@@ -232,7 +232,7 @@ describe('Phase 4 AdminLoginPage UI & BrandLogo Safeguards', () => {
     expect(screen.getByText('Campus photograph pending upload')).toBeInTheDocument();
   });
 
-  it('keeps CampusMapProviderCanvas on OpenStreetMap + Campus-Only with zero Google script injection when unconfigured', () => {
+  it('keeps CampusMapProviderCanvas on Standard Map + Campus Only with zero Google script injection when unconfigured', () => {
     render(
       <CampusMapProviderCanvas
         verifiedCenter={{ lat: 5.1004, lng: 6.0652 }}
@@ -242,11 +242,15 @@ describe('Phase 4 AdminLoginPage UI & BrandLogo Safeguards', () => {
       />,
     );
 
-    expect(screen.getByRole('button', { name: 'OpenStreetMap' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Campus-Only' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Roadmap' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Satellite' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Hybrid' })).not.toBeInTheDocument();
+    const layersBtn = screen.getByRole('button', { name: 'Map layers' });
+    expect(layersBtn).toBeInTheDocument();
+    fireEvent.click(layersBtn);
+
+    expect(screen.getByRole('button', { name: /Standard Map/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Campus Only/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /Satellite/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Hybrid/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Terrain/i })).toBeDisabled();
     expect(screen.queryByText(/Google Maps API key is not configured/i)).not.toBeInTheDocument();
 
     const googleScripts = Array.from(document.querySelectorAll('script')).filter((s) =>

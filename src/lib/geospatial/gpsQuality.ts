@@ -29,6 +29,104 @@ export const DEFAULT_GPS_THRESHOLDS: GpsQualityThresholds = {
   signalGapSeconds: 15,
 };
 
+export type GpsOperationContext =
+  | 'entrance_capture'
+  | 'walking_track'
+  | 'position_display'
+  | 'public_match'
+  | 'arrival_check';
+
+export type GpsQualityTier = 'good' | 'moderate' | 'uncertain' | 'unusable';
+
+export type GpsAcquisitionPhase =
+  | 'idle'
+  | 'getting_location'
+  | 'improving_accuracy'
+  | 'ready'
+  | 'moderate'
+  | 'uncertain'
+  | 'failed';
+
+export interface GpsOperationPolicyConfig {
+  entrancePreferredMaxMeters: number;
+  entranceCautionMaxMeters: number;
+  walkingPreferredMaxMeters: number;
+  walkingCautionMaxMeters: number;
+  displayMaxAcceptableMeters: number;
+  publicMatchMaxAccuracyMeters: number;
+  publicMatchToleranceMeters: number;
+  arrivalMaxAccuracyMeters: number;
+  arrivalRadiusMeters: number;
+  staleReadingThresholdMs: number;
+  walkingSpeedMps: number;
+}
+
+export const DEFAULT_GPS_OPERATION_POLICY: GpsOperationPolicyConfig = {
+  entrancePreferredMaxMeters: 10,
+  entranceCautionMaxMeters: 25,
+  walkingPreferredMaxMeters: 12,
+  walkingCautionMaxMeters: 30,
+  displayMaxAcceptableMeters: 150,
+  publicMatchMaxAccuracyMeters: 50,
+  publicMatchToleranceMeters: 35,
+  arrivalMaxAccuracyMeters: 25,
+  arrivalRadiusMeters: 18,
+  staleReadingThresholdMs: 30000,
+  walkingSpeedMps: 1.35,
+};
+
+export function createGpsPolicyFromSettings(settings?: {
+  gps_preferred_max_meters?: number | null;
+  gps_caution_max_meters?: number | null;
+  network_match_tolerance_meters?: number | null;
+  arrival_radius_meters?: number | null;
+  walking_speed_mps?: number | null;
+} | null): GpsOperationPolicyConfig {
+  const pref =
+    settings?.gps_preferred_max_meters && settings.gps_preferred_max_meters >= 3
+      ? Number(settings.gps_preferred_max_meters)
+      : DEFAULT_GPS_OPERATION_POLICY.entrancePreferredMaxMeters;
+  const caution =
+    settings?.gps_caution_max_meters && settings.gps_caution_max_meters > pref
+      ? Number(settings.gps_caution_max_meters)
+      : Math.max(pref + 5, DEFAULT_GPS_OPERATION_POLICY.entranceCautionMaxMeters);
+  const netTol =
+    settings?.network_match_tolerance_meters && settings.network_match_tolerance_meters >= 10
+      ? Number(settings.network_match_tolerance_meters)
+      : DEFAULT_GPS_OPERATION_POLICY.publicMatchToleranceMeters;
+  const arrivalRad =
+    settings?.arrival_radius_meters && settings.arrival_radius_meters >= 5
+      ? Number(settings.arrival_radius_meters)
+      : DEFAULT_GPS_OPERATION_POLICY.arrivalRadiusMeters;
+  const walkSpeed =
+    settings?.walking_speed_mps && settings.walking_speed_mps >= 0.5
+      ? Number(settings.walking_speed_mps)
+      : DEFAULT_GPS_OPERATION_POLICY.walkingSpeedMps;
+
+  return {
+    ...DEFAULT_GPS_OPERATION_POLICY,
+    entrancePreferredMaxMeters: pref,
+    entranceCautionMaxMeters: caution,
+    walkingPreferredMaxMeters: Math.max(pref, 12),
+    walkingCautionMaxMeters: Math.max(caution, 30),
+    publicMatchToleranceMeters: netTol,
+    arrivalRadiusMeters: arrivalRad,
+    walkingSpeedMps: walkSpeed,
+  };
+}
+
+export function createTrackThresholdsFromPolicy(
+  policy: Partial<GpsOperationPolicyConfig> = {},
+): GpsQualityThresholds {
+  const merged = { ...DEFAULT_GPS_OPERATION_POLICY, ...policy };
+  return {
+    ...DEFAULT_GPS_THRESHOLDS,
+    preferredMaxMeters: merged.walkingPreferredMaxMeters,
+    cautionMaxMeters: merged.walkingCautionMaxMeters,
+    maxStaleMs: merged.staleReadingThresholdMs,
+  };
+}
+
 export interface RawGpsReading {
   latitude: number;
   longitude: number;
@@ -57,6 +155,206 @@ export interface PointEvaluationOutcome {
   isGapMarker: boolean;
   flagReason: string | null;
   distanceFromPreviousMeters: number;
+}
+
+export interface OperationGpsAssessment {
+  context: GpsOperationContext;
+  tier: GpsQualityTier;
+  accuracyMeters: number;
+  stale: boolean;
+  message: string;
+  guidance: string;
+  allowAutoVerification: boolean;
+}
+
+export function assessGpsReadingForOperation(
+  reading: RawGpsReading | null,
+  context: GpsOperationContext,
+  policyInput: Partial<GpsOperationPolicyConfig> = {},
+  referenceNowMs?: number,
+): OperationGpsAssessment {
+  const policy = { ...DEFAULT_GPS_OPERATION_POLICY, ...policyInput };
+
+  if (!reading) {
+    return {
+      context,
+      tier: 'unusable',
+      accuracyMeters: Infinity,
+      stale: false,
+      message: 'Getting your location...',
+      guidance: 'Stand outdoors with a clear view of the sky while GPS initializes.',
+      allowAutoVerification: false,
+    };
+  }
+
+  const base = validateGpsReading(reading, referenceNowMs, {
+    maxStaleMs: policy.staleReadingThresholdMs,
+  });
+  const stale = base.reason === 'stale_reading';
+  const rounded = Math.round(reading.accuracyMeters);
+
+  if (!base.valid && !stale) {
+    return {
+      context,
+      tier: 'unusable',
+      accuracyMeters: reading.accuracyMeters,
+      stale: false,
+      message: 'Location reading is invalid.',
+      guidance: 'Wait a moment outdoors and try refreshing your location.',
+      allowAutoVerification: false,
+    };
+  }
+
+  if (stale) {
+    return {
+      context,
+      tier: 'uncertain',
+      accuracyMeters: reading.accuracyMeters,
+      stale: true,
+      message: `Location reading is outdated (±${rounded} m). Refreshing position...`,
+      guidance: 'Step into an open area or tap Refresh GPS to get a fresh coordinate.',
+      allowAutoVerification: false,
+    };
+  }
+
+  if (context === 'entrance_capture') {
+    if (reading.accuracyMeters <= policy.entrancePreferredMaxMeters) {
+      return {
+        context,
+        tier: 'good',
+        accuracyMeters: reading.accuracyMeters,
+        stale: false,
+        message: `GPS ready — estimated accuracy ±${rounded} m`,
+        guidance: 'Good reading for marking this building entrance.',
+        allowAutoVerification: true,
+      };
+    }
+    if (reading.accuracyMeters <= policy.entranceCautionMaxMeters) {
+      return {
+        context,
+        tier: 'moderate',
+        accuracyMeters: reading.accuracyMeters,
+        stale: false,
+        message: `Moderate GPS — estimated accuracy ±${rounded} m`,
+        guidance: 'Acceptable if outdoors; you may wait a few seconds for a tighter fix or save and verify on review.',
+        allowAutoVerification: false,
+      };
+    }
+    return {
+      context,
+      tier: 'uncertain',
+      accuracyMeters: reading.accuracyMeters,
+      stale: false,
+      message: `Location is uncertain (±${rounded} m). Stand outdoors or retry before verifying.`,
+      guidance: 'You can Retry Capture, Use Previously Verified Position, or Save Approximate Draft (Needs Review).',
+      allowAutoVerification: false,
+    };
+  }
+
+  if (context === 'walking_track') {
+    if (reading.accuracyMeters <= policy.walkingPreferredMaxMeters) {
+      return {
+        context,
+        tier: 'good',
+        accuracyMeters: reading.accuracyMeters,
+        stale: false,
+        message: `GPS ready — estimated accuracy ±${rounded} m`,
+        guidance: 'Tracking walkway geometry smoothly.',
+        allowAutoVerification: true,
+      };
+    }
+    if (reading.accuracyMeters <= policy.walkingCautionMaxMeters) {
+      return {
+        context,
+        tier: 'moderate',
+        accuracyMeters: reading.accuracyMeters,
+        stale: false,
+        message: `Moderate GPS (±${rounded} m) — recording continues`,
+        guidance: 'Keep walking in the open; points remain visible for review.',
+        allowAutoVerification: true,
+      };
+    }
+    return {
+      context,
+      tier: 'uncertain',
+      accuracyMeters: reading.accuracyMeters,
+      stale: false,
+      message: `Uncertain walking reading (±${rounded} m) — flagged for review`,
+      guidance: 'Recording keeps running safely; review uncertain sections before publishing.',
+      allowAutoVerification: false,
+    };
+  }
+
+  if (context === 'position_display') {
+    if (reading.accuracyMeters <= policy.displayMaxAcceptableMeters) {
+      return {
+        context,
+        tier: reading.accuracyMeters <= 20 ? 'good' : 'moderate',
+        accuracyMeters: reading.accuracyMeters,
+        stale: false,
+        message: `Approximate area shown (±${rounded} m)`,
+        guidance:
+          reading.accuracyMeters > 30
+            ? 'Position circle reflects approximate GPS area; move outdoors to tighten.'
+            : 'Map pin shows your current position.',
+        allowAutoVerification: reading.accuracyMeters <= 25,
+      };
+    }
+    return {
+      context,
+      tier: 'unusable',
+      accuracyMeters: reading.accuracyMeters,
+      stale: false,
+      message: `Signal too wide (±${rounded} m) to pinpoint position`,
+      guidance: 'Move outdoors with Precise Location enabled and retry.',
+      allowAutoVerification: false,
+    };
+  }
+
+  if (context === 'public_match') {
+    if (reading.accuracyMeters <= policy.publicMatchMaxAccuracyMeters) {
+      return {
+        context,
+        tier: reading.accuracyMeters <= 18 ? 'good' : 'moderate',
+        accuracyMeters: reading.accuracyMeters,
+        stale: false,
+        message: `GPS ready (±${rounded} m) for campus path matching.`,
+        guidance: 'Matching to nearest verified path within configured tolerance.',
+        allowAutoVerification: true,
+      };
+    }
+    return {
+      context,
+      tier: 'uncertain',
+      accuracyMeters: reading.accuracyMeters,
+      stale: false,
+      message: `GPS accuracy (±${rounded} m) is too wide to snap reliably to a walkway.`,
+      guidance: 'Choose Main Gate or Another Place as your starting point instead.',
+      allowAutoVerification: false,
+    };
+  }
+
+  // arrival_check
+  if (reading.accuracyMeters <= policy.arrivalMaxAccuracyMeters) {
+    return {
+      context,
+      tier: 'good',
+      accuracyMeters: reading.accuracyMeters,
+      stale: false,
+      message: `Arrival check active (±${rounded} m).`,
+      guidance: 'Arrival triggers automatically when within entrance radius.',
+      allowAutoVerification: true,
+    };
+  }
+  return {
+    context,
+    tier: 'uncertain',
+    accuracyMeters: reading.accuracyMeters,
+    stale: false,
+    message: `GPS signal uncertain (±${rounded} m) — automatic arrival paused.`,
+    guidance: 'Use Confirm Arrival manually once you see the building entrance.',
+    allowAutoVerification: false,
+  };
 }
 
 export function classifyGpsAccuracy(
@@ -231,24 +529,50 @@ export interface StationarySampleSummary {
   spreadMeters: number;
   sampleCount: number;
   usedSampleCount: number;
+  rejectedOutlierCount: number;
+  canPublishDirectly: boolean;
+  recommendedAction: 'capture_recommended' | 'retry_recommended' | 'draft_approximate_only';
+  statusMessage: string;
   capturedAtIso: string;
 }
 
 /**
  * Aggregates multiple stationary readings using inverse-variance (1 / accuracy^2) weighting,
- * preserves uncertainty metrics, and exposes spread across samples.
+ * filters stale readings & extreme jumps when better samples exist, and reports spread + true uncertainty.
+ * Note: Weighted aggregation reduces random noise ONLY and does NOT claim accuracy better than
+ * max(bestReportedAccuracy, measuredSampleSpread).
  */
 export function aggregateStationarySamples(
   samples: RawGpsReading[],
   thresholds: Partial<GpsQualityThresholds> = {},
+  referenceNowMs?: number,
 ): StationarySampleSummary | null {
-  const valid = samples.filter((s) => validateGpsReading(s, undefined, thresholds).valid);
+  const cfg = { ...DEFAULT_GPS_THRESHOLDS, ...thresholds };
+  const valid = samples.filter((s) => validateGpsReading(s, referenceNowMs, cfg).valid);
   if (valid.length === 0) {
     return null;
   }
 
-  const nonPoor = valid.filter((s) => classifyGpsAccuracy(s.accuracyMeters, thresholds) !== 'poor');
-  const workingSet = nonPoor.length > 0 ? nonPoor : valid;
+  const nonPoor = valid.filter((s) => classifyGpsAccuracy(s.accuracyMeters, cfg) !== 'poor');
+  const pool = nonPoor.length > 0 ? nonPoor : valid;
+
+  // Reject single extreme jump outliers relative to the pool median if >= 3 samples exist
+  let workingSet = pool;
+  let rejectedOutlierCount = 0;
+  if (pool.length >= 3) {
+    const sortedLat = [...pool].sort((a, b) => a.latitude - b.latitude);
+    const sortedLng = [...pool].sort((a, b) => a.longitude - b.longitude);
+    const medLat = sortedLat[Math.floor(sortedLat.length / 2)].latitude;
+    const medLng = sortedLng[Math.floor(sortedLng.length / 2)].longitude;
+    const tight = pool.filter((s) => {
+      const dist = haversineDistanceMeters(medLat, medLng, s.latitude, s.longitude);
+      return dist <= Math.max(35, s.accuracyMeters * 2);
+    });
+    if (tight.length >= 2) {
+      rejectedOutlierCount = pool.length - tight.length;
+      workingSet = tight;
+    }
+  }
 
   let weightSum = 0;
   let latWeighted = 0;
@@ -276,15 +600,35 @@ export function aggregateStationarySamples(
   }
 
   const combinedUncertainty = Number(Math.max(bestAccuracy, maxSpread).toFixed(2));
+  const qualityClass = classifyGpsAccuracy(combinedUncertainty, cfg);
+  const canPublishDirectly =
+    qualityClass === 'preferred' || (qualityClass === 'caution' && maxSpread <= 15);
+  const recommendedAction: StationarySampleSummary['recommendedAction'] =
+    qualityClass === 'preferred'
+      ? 'capture_recommended'
+      : qualityClass === 'caution'
+        ? 'retry_recommended'
+        : 'draft_approximate_only';
+
+  const statusMessage =
+    qualityClass === 'preferred'
+      ? `Good entrance fix (±${Math.round(combinedUncertainty)} m from ${workingSet.length} reading${workingSet.length > 1 ? 's' : ''})`
+      : qualityClass === 'caution'
+        ? `Moderate accuracy (±${Math.round(combinedUncertainty)} m, spread ${Math.round(maxSpread)} m). Retry outdoors or save for review.`
+        : `Uncertain reading (±${Math.round(combinedUncertainty)} m). Retry outdoors, use an existing verified position, or save as approximate draft.`;
 
   return {
     representativeLatitude: repLat,
     representativeLongitude: repLng,
     representativeAccuracyMeters: combinedUncertainty,
-    qualityClass: classifyGpsAccuracy(combinedUncertainty, thresholds),
+    qualityClass,
     spreadMeters: Number(maxSpread.toFixed(2)),
     sampleCount: valid.length,
     usedSampleCount: workingSet.length,
+    rejectedOutlierCount,
+    canPublishDirectly,
+    recommendedAction,
+    statusMessage,
     capturedAtIso: workingSet[workingSet.length - 1].recordedAtIso,
   };
 }

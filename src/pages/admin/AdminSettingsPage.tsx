@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Activity, KeyRound, RefreshCw, Save, Shield, Users } from 'lucide-react';
+import {
+  Activity,
+  ChevronDown,
+  ChevronRight,
+  HardDriveUpload,
+  KeyRound,
+  RefreshCw,
+  Save,
+  Shield,
+  Users,
+} from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { Button } from '../../components/ui/Button';
+import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
   fetchSettingsAndCampusAdmin,
@@ -11,18 +22,43 @@ import {
 } from '../../lib/services/adminDataService';
 import {
   getSupabaseClient,
+  runStorageUploadSelfTest,
   runSupabaseConnectionDiagnostics,
   SUPABASE_CONFIG_STATUS,
+  type DiagnosticsOptions,
+  type HealthCheckStatus,
+  type StorageSelfTestResult,
   type SupabaseDiagnosticsResult,
+  type SystemHealthStatus,
 } from '../../lib/supabase/client';
 import type { AdminRole } from '../../lib/supabase/schema.types';
 import { validateCoordinates } from '../../lib/validation/locationValidation';
 
+function getStatusBadgeClass(status: HealthCheckStatus | SystemHealthStatus): string {
+  switch (status) {
+    case 'Connected':
+    case 'Operational':
+      return 'border-[#39865F]/40 bg-[#E6EFE9] text-[#205A3E]';
+    case 'Permission denied':
+    case 'Operation failed':
+    case 'Failed':
+      return 'border-[#ED2637]/30 bg-[#FDECEE] text-[#ED2637]';
+    case 'Configuration missing':
+    case 'Requires attention':
+    case 'Not configured':
+      return 'border-amber-300 bg-amber-50 text-amber-800';
+    default:
+      return 'border-[#C3D2C8] bg-white text-[#43554D]';
+  }
+}
+
 const MAP_PROVIDER_OPTIONS = [
-  { id: 'leaflet_osm', label: 'OpenStreetMap (Leaflet default)' },
+  { id: 'leaflet_osm', label: 'Standard Map (OpenStreetMap)' },
+  { id: 'campus_only', label: 'Campus Only (Offline Vector Fallback)' },
   { id: 'google_roadmap', label: 'Google Maps — Roadmap' },
   { id: 'google_satellite', label: 'Google Maps — Satellite' },
   { id: 'google_hybrid', label: 'Google Maps — Hybrid' },
+  { id: 'google_terrain', label: 'Google Maps — Terrain' },
 ];
 
 export function AdminSettingsPage() {
@@ -62,9 +98,12 @@ export function AdminSettingsPage() {
   const [mfaVerifyCode, setMfaVerifyCode] = useState('');
   const [mfaBusy, setMfaBusy] = useState(false);
 
-  // Non-secret Integration Diagnostics
+  // Non-secret Advanced -> System Health Diagnostics
+  const [systemHealthOpen, setSystemHealthOpen] = useState(false);
   const [diagnostics, setDiagnostics] = useState<SupabaseDiagnosticsResult | null>(null);
   const [diagBusy, setDiagBusy] = useState(false);
+  const [storageTestResult, setStorageTestResult] = useState<StorageSelfTestResult | null>(null);
+  const [storageTestBusy, setStorageTestBusy] = useState(false);
   const [gpsPreviewBusy, setGpsPreviewBusy] = useState(false);
 
   const handlePreviewCampusCenterFromGps = () => {
@@ -97,15 +136,35 @@ export function AdminSettingsPage() {
     );
   };
 
-  const runDiagnostics = useCallback(async () => {
-    setDiagBusy(true);
+  const runDiagnostics = useCallback(
+    async (opts?: DiagnosticsOptions) => {
+      setDiagBusy(true);
+      try {
+        const result = await runSupabaseConnectionDiagnostics({
+          latestStorageSelfTest: storageTestResult,
+          ...opts,
+        });
+        setDiagnostics(result);
+      } finally {
+        setDiagBusy(false);
+      }
+    },
+    [storageTestResult],
+  );
+
+  const handleRunStorageSelfTest = async () => {
+    setStorageTestBusy(true);
     try {
-      const result = await runSupabaseConnectionDiagnostics();
-      setDiagnostics(result);
+      const result = await runStorageUploadSelfTest();
+      setStorageTestResult(result);
+      const updatedDiag = await runSupabaseConnectionDiagnostics({
+        latestStorageSelfTest: result,
+      });
+      setDiagnostics(updatedDiag);
     } finally {
-      setDiagBusy(false);
+      setStorageTestBusy(false);
     }
-  }, []);
+  };
 
   const loadSettings = async () => {
     setLoading(true);
@@ -313,14 +372,7 @@ export function AdminSettingsPage() {
       title="Campus & Portal Settings"
       subtitle="Verified Toru-Orua campus center, map layers, authenticator security, and admin access"
     >
-      {error ? (
-        <div
-          role="alert"
-          className="mb-4 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637]"
-        >
-          {error}
-        </div>
-      ) : null}
+      {error ? <ErrorAlert error={error} className="mb-4" /> : null}
 
       {notice ? (
         <div className="mb-4 rounded-[var(--radius-control)] border border-[#39865F]/30 bg-[#E6EFE9] p-3 text-xs text-[#205A3E]">
@@ -753,73 +805,151 @@ export function AdminSettingsPage() {
             </section>
           ) : null}
 
-          {/* Non-secret System & Supabase Diagnostics */}
-          <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+          {/* Advanced -> System Health (Non-secret Integration & Storage Verification) */}
+          <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white shadow-[var(--shadow-card)] overflow-hidden">
+            <button
+              type="button"
+              aria-expanded={systemHealthOpen}
+              onClick={() => setSystemHealthOpen((prev) => !prev)}
+              className="flex w-full items-center justify-between gap-3 px-6 py-4 text-left hover:bg-[#F3F7F4]/70 transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5">
                 <Activity className="h-4 w-4 text-[#39865F]" aria-hidden="true" />
-                <h2 className="text-base font-bold text-[#17231E]">
-                  Integration &amp; Environment Diagnostics
-                </h2>
+                <div>
+                  <h2 className="text-base font-bold text-[#17231E]">
+                    Advanced · System Health
+                  </h2>
+                  <p className="text-xs text-[#61736B]">
+                    Connection diagnostics, storage bucket checks, and safe upload self-test
+                  </p>
+                </div>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => void runDiagnostics()}
-                disabled={diagBusy}
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${diagBusy ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>{diagBusy ? 'Checking...' : 'Test Live Connection'}</span>
-              </Button>
-            </div>
+              {systemHealthOpen ? (
+                <ChevronDown className="h-4 w-4 text-[#43554D] shrink-0" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-[#43554D] shrink-0" aria-hidden="true" />
+              )}
+            </button>
 
-            <p className="text-xs text-[#61736B]">
-              Displays non-secret connection status only. API keys and session tokens are never shown.
-            </p>
-
-            {diagnostics ? (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
-                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
-                  <p className="font-semibold text-[#17231E]">Supabase Project</p>
-                  <p className="mt-1 text-[#43554D]">
-                    {diagnostics.configValid
-                      ? `Configured (${diagnostics.hostLabel ?? 'valid host'})`
-                      : 'Not configured'}
+            {systemHealthOpen ? (
+              <div className="border-t border-[#DCE5DF] p-6 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-xs text-[#61736B]">
+                    Displays non-secret health status only. API keys, service credentials, and session tokens are never shown.
                   </p>
-                  <p className="mt-1 text-[#61736B]">{diagnostics.databaseMessage}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void runDiagnostics({
+                          probeGoogleMaps: true,
+                          probeOpenStreetMap: true,
+                        })
+                      }
+                      disabled={diagBusy}
+                    >
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${diagBusy ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{diagBusy ? 'Testing...' : 'Test Connection'}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => void handleRunStorageSelfTest()}
+                      disabled={storageTestBusy}
+                    >
+                      <HardDriveUpload className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        {storageTestBusy ? 'Testing Upload...' : 'Test Storage Upload'}
+                      </span>
+                    </Button>
+                  </div>
                 </div>
 
-                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
-                  <p className="font-semibold text-[#17231E]">Auth Session &amp; Membership</p>
-                  <p className="mt-1 text-[#43554D]">
-                    Session: {diagnostics.hasActiveSession ? `Active (${diagnostics.sessionAal ?? 'aal1'})` : 'None'}
-                  </p>
-                  <p className="mt-1 text-[#61736B]">{diagnostics.membershipMessage}</p>
-                </div>
+                {diagnostics ? (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+                      {diagnostics.detailedChecks.map((item) => (
+                        <div
+                          key={item.id}
+                          data-health-check-id={item.id}
+                          className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3.5 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="font-semibold text-[#17231E]">{item.label}</p>
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold shrink-0 ${getStatusBadgeClass(
+                                item.status,
+                              )}`}
+                            >
+                              {item.status}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#61736B]">{item.subtitle}</p>
+                          <p className="text-[#43554D] leading-relaxed">{item.message}</p>
+                        </div>
+                      ))}
+                    </div>
 
-                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
-                  <p className="font-semibold text-[#17231E]">Optional Basemap Provider</p>
-                  <p className="mt-1 text-[#43554D]">
-                    {diagnostics.googleMapsConfigured
-                      ? 'Google Maps key detected (optional satellite/hybrid views enabled).'
-                      : 'Not set (defaulting cleanly to Leaflet + OpenStreetMap).'}
-                  </p>
-                </div>
+                    {/* Storage Buckets & Non-Secret Key Configuration Summary */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+                      <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-semibold text-[#17231E]">
+                            Draft Bucket (campus-photos-draft)
+                          </p>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold shrink-0 ${getStatusBadgeClass(
+                              diagnostics.subsystems.draftBucket.status,
+                            )}`}
+                          >
+                            {diagnostics.subsystems.draftBucket.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#61736B]">Private admin-only uploads</p>
+                        <p className="text-[#43554D] leading-relaxed">
+                          {diagnostics.subsystems.draftBucket.message}
+                        </p>
+                      </div>
 
-                <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3">
-                  <p className="font-semibold text-[#17231E]">Key Compatibility</p>
-                  <p className="mt-1 text-[#43554D]">
-                    {diagnostics.usingLegacyKeyFallback
-                      ? 'Using legacy VITE_SUPABASE_ANON_KEY fallback; migrate to VITE_SUPABASE_PUBLISHABLE_KEY.'
-                      : 'Using canonical VITE_SUPABASE_PUBLISHABLE_KEY.'}
-                  </p>
-                  {diagnostics.keyConflictWarning ? (
-                    <p className="mt-1 font-medium text-[#ED2637]">
-                      {diagnostics.keyConflictWarning}
-                    </p>
-                  ) : null}
-                </div>
+                      <div className="rounded-[var(--radius-control)] border border-[#DCE5DF] bg-white p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-semibold text-[#17231E]">
+                            Published Bucket (campus-photos-published)
+                          </p>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[11px] font-semibold shrink-0 ${getStatusBadgeClass(
+                              diagnostics.subsystems.publishedBucket.status,
+                            )}`}
+                          >
+                            {diagnostics.subsystems.publishedBucket.status}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#61736B]">
+                          Public website &amp; location photos
+                        </p>
+                        <p className="text-[#43554D] leading-relaxed">
+                          {diagnostics.subsystems.publishedBucket.message}
+                        </p>
+                        <p className="text-[11px] text-[#61736B]">
+                          {diagnostics.usingLegacyKeyFallback
+                            ? 'Using legacy VITE_SUPABASE_ANON_KEY fallback.'
+                            : 'Using canonical VITE_SUPABASE_PUBLISHABLE_KEY.'}
+                        </p>
+                        {diagnostics.keyConflictWarning ? (
+                          <p className="font-medium text-[#ED2637]">
+                            {diagnostics.keyConflictWarning}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
           </section>

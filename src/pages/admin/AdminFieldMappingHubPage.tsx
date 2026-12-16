@@ -9,6 +9,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
+import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
   clearSurveyRecoverySnapshot,
   getUnsyncedPointCount,
@@ -30,6 +31,7 @@ function getFriendlySessionStatus(status: SurveySessionRow['session_status']): s
 }
 
 export function AdminFieldMappingHubPage() {
+  const { user } = useAdminAuth();
   const [sessions, setSessions] = useState<SurveySessionRow[]>([]);
   const [counts, setCounts] = useState<{
     surveySessions: number;
@@ -41,10 +43,14 @@ export function AdminFieldMappingHubPage() {
     activeClosures: number;
   } | null>(null);
   const [recovery, setRecovery] = useState<SurveyRecoverySnapshot | null>(() =>
-    loadSurveyRecoverySnapshot(),
+    loadSurveyRecoverySnapshot(user?.id),
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRecovery(loadSurveyRecoverySnapshot(user?.id));
+  }, [user?.id]);
 
   useEffect(() => {
     let active = true;
@@ -67,7 +73,7 @@ export function AdminFieldMappingHubPage() {
   }, []);
 
   const handleDiscardRecovery = () => {
-    clearSurveyRecoverySnapshot();
+    clearSurveyRecoverySnapshot(user?.id);
     setRecovery(null);
   };
 

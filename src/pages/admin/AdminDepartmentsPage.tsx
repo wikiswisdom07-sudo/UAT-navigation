@@ -166,7 +166,7 @@ export function AdminDepartmentsPage() {
       setNotice(
         editingId
           ? 'Department updated.'
-          : 'Department added. Use "Capture Its Location" or link it inside a shared building.',
+          : 'Department added. Use "Map This Place" or assign it inside a shared building.',
       );
       resetForm();
       await loadData();
@@ -401,7 +401,7 @@ export function AdminDepartmentsPage() {
                           className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-[#205A3E] bg-[#E6EFE9] px-3 py-1.5 text-xs font-semibold text-[#205A3E] hover:bg-[#DCEAE1]"
                         >
                           <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{primaryLoc ? 'Remap Outdoors' : 'Capture Its Location'}</span>
+                          <span>{primaryLoc ? 'Remap Outdoors' : 'Map This Place'}</span>
                         </Link>
 
                         <Link

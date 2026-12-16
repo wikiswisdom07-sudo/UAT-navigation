@@ -1,7 +1,12 @@
 import type { SurveySessionStatus } from '../supabase/schema.types';
 import type { EvaluatedTrackPoint } from './gpsQuality';
 
-const STORAGE_KEY = 'uat_nav_survey_recovery_v1';
+const LEGACY_STORAGE_KEY = 'uat_nav_survey_recovery_v1';
+
+export function getRecoveryStorageKey(administratorId?: string | null): string {
+  const trimmed = administratorId?.trim();
+  return trimmed ? `${LEGACY_STORAGE_KEY}:${trimmed}` : LEGACY_STORAGE_KEY;
+}
 
 export interface UnsyncedCheckpointDraft {
   clientCheckpointId: string;
@@ -28,36 +33,112 @@ export interface SurveyRecoverySnapshot {
   pendingCheckpoints: UnsyncedCheckpointDraft[];
   lastUpdatedIso: string;
   interruptionNote: string | null;
+  lastConfirmedPosition?: {
+    latitude: number;
+    longitude: number;
+    label: string;
+    recordedAtIso: string;
+  } | null;
 }
 
 export function saveSurveyRecoverySnapshot(snapshot: SurveyRecoverySnapshot): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+    const key = getRecoveryStorageKey(snapshot.administratorId);
+    window.localStorage.setItem(key, JSON.stringify(snapshot));
   } catch {
     // Storage quota or restricted privacy context should not crash active field mapping
   }
 }
 
-export function loadSurveyRecoverySnapshot(): SurveyRecoverySnapshot | null {
+export function loadSurveyRecoverySnapshot(
+  administratorId?: string | null,
+): SurveyRecoverySnapshot | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as SurveyRecoverySnapshot;
-    if (!parsed || typeof parsed.sessionId !== 'string' || !Array.isArray(parsed.points)) {
+
+    const scopedKey = getRecoveryStorageKey(administratorId);
+    const rawScoped = window.localStorage.getItem(scopedKey);
+    if (rawScoped) {
+      const parsed = JSON.parse(rawScoped) as SurveyRecoverySnapshot;
+      if (parsed && typeof parsed.sessionId === 'string' && Array.isArray(parsed.points)) {
+        if (
+          administratorId &&
+          parsed.administratorId &&
+          parsed.administratorId !== administratorId
+        ) {
+          return null;
+        }
+        return parsed;
+      }
+    }
+
+    // Legacy fallback only when administratorId matches the snapshot's owner
+    if (scopedKey !== LEGACY_STORAGE_KEY) {
+      const rawLegacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (rawLegacy) {
+        const parsed = JSON.parse(rawLegacy) as SurveyRecoverySnapshot;
+        if (
+          parsed &&
+          typeof parsed.sessionId === 'string' &&
+          Array.isArray(parsed.points) &&
+          (!administratorId || !parsed.administratorId || parsed.administratorId === administratorId)
+        ) {
+          return parsed;
+        }
+      }
       return null;
     }
-    return parsed;
+
+    // Zero-arg caller fallback: locate any active recovery snapshot in storage
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(`${LEGACY_STORAGE_KEY}:`)) {
+        const raw = window.localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw) as SurveyRecoverySnapshot;
+        if (parsed && typeof parsed.sessionId === 'string' && Array.isArray(parsed.points)) {
+          return parsed;
+        }
+      }
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-export function clearSurveyRecoverySnapshot(): void {
+export function clearSurveyRecoverySnapshot(administratorId?: string | null): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.removeItem(STORAGE_KEY);
+    if (administratorId) {
+      window.localStorage.removeItem(getRecoveryStorageKey(administratorId));
+      // Clear matching legacy key only if it belongs to this admin
+      const rawLegacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (rawLegacy) {
+        try {
+          const parsed = JSON.parse(rawLegacy) as SurveyRecoverySnapshot;
+          if (!parsed?.administratorId || parsed.administratorId === administratorId) {
+            window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+          }
+        } catch {
+          window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+        }
+      }
+      return;
+    }
+
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (key && key.startsWith(`${LEGACY_STORAGE_KEY}:`)) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key);
+    }
   } catch {
     // Ignore storage removal errors
   }

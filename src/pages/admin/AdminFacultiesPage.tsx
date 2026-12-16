@@ -152,7 +152,7 @@ export function AdminFacultiesPage() {
       setNotice(
         editingId
           ? 'Faculty updated.'
-          : 'Faculty added. Use "Capture Its Location" on the right to map it on campus.',
+          : 'Faculty added. Use "Map This Place" on the right to capture its campus location.',
       );
       resetForm();
       await loadData();
@@ -367,7 +367,7 @@ export function AdminFacultiesPage() {
                           className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-[#205A3E] bg-[#E6EFE9] px-3 py-1.5 text-xs font-semibold text-[#205A3E] hover:bg-[#DCEAE1]"
                         >
                           <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>{primaryLoc ? 'Remap Outdoors' : 'Capture Its Location'}</span>
+                          <span>{primaryLoc ? 'Remap Outdoors' : 'Map This Place'}</span>
                         </Link>
 
                         {primaryLoc ? (

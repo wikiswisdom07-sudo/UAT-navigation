@@ -1,6 +1,7 @@
 import {
   calculatePolylineDistanceMeters,
   haversineDistanceMeters,
+  nearestPointOnPolylineMeters,
   type LatLngPoint,
 } from './geometry';
 import {
@@ -21,6 +22,7 @@ export interface ProposedSegmentDraft {
   excludedPointCount: number;
   gapCount: number;
   hasIncompleteRecording: boolean;
+  eligibleForPublication: boolean;
   issueMessages: string[];
   suggestedStartNodeId: string | null;
   suggestedEndNodeId: string | null;
@@ -32,6 +34,8 @@ export interface SurveyTrackPreparationSummary {
   overallIssues: string[];
   totalDistanceMeters: number;
   totalGaps: number;
+  publishableSegmentCount: number;
+  blockedSegmentCount: number;
 }
 
 function findPointWindowForCheckpoints(
@@ -89,6 +93,8 @@ export function prepareProposedSegmentsFromSession(params: {
       overallIssues,
       totalDistanceMeters: 0,
       totalGaps: points.filter((p) => p.isGapMarker).length,
+      publishableSegmentCount: 0,
+      blockedSegmentCount: 0,
     };
   }
 
@@ -143,6 +149,9 @@ export function prepareProposedSegmentsFromSession(params: {
       );
     }
 
+    const hasIncompleteRecording = gapCount > 0 || processed.processedCoords.length < 2;
+    const eligibleForPublication = !hasIncompleteRecording && orderedCheckpoints.length >= 1;
+
     const draft: ProposedSegmentDraft = {
       segmentIndex: 0,
       segmentName: surveyName || 'Walked Campus Path',
@@ -154,7 +163,8 @@ export function prepareProposedSegmentsFromSession(params: {
       pointCount: orderedPoints.length,
       excludedPointCount: processed.excludedCount,
       gapCount,
-      hasIncompleteRecording: gapCount > 0 || processed.processedCoords.length < 2,
+      hasIncompleteRecording,
+      eligibleForPublication,
       issueMessages: issues,
       suggestedStartNodeId: nearbyStart?.node.id ?? null,
       suggestedEndNodeId: nearbyEnd?.node.id ?? null,
@@ -170,6 +180,8 @@ export function prepareProposedSegmentsFromSession(params: {
       overallIssues,
       totalDistanceMeters: draft.distanceMeters,
       totalGaps: gapCount,
+      publishableSegmentCount: eligibleForPublication ? 1 : 0,
+      blockedSegmentCount: eligibleForPublication ? 0 : 1,
     };
   }
 
@@ -193,7 +205,7 @@ export function prepareProposedSegmentsFromSession(params: {
       issues.push('This section of your walk has an incomplete GPS recording.');
     } else if (gapCount > 0) {
       issues.push(
-        'A GPS signal pause occurred in this section. Review the path line carefully before publishing.',
+        'A GPS signal gap occurred in this section. Record this missing section cleanly before publishing it.',
       );
     } else {
       // Check if endpoints are far from the captured checkpoints (> 40m suggests missing start/end GPS)
@@ -253,6 +265,10 @@ export function prepareProposedSegmentsFromSession(params: {
       overallIssues.push(`${startCp.label} to ${endCp.label}: ${issues[0]}`);
     }
 
+    const hasIncompleteRecording =
+      windowPoints.length < 2 || processed.processedCoords.length < 2 || gapCount > 0;
+    const eligibleForPublication = !hasIncompleteRecording;
+
     drafts.push({
       segmentIndex: i,
       segmentName: `${startCp.label} to ${endCp.label}`,
@@ -264,8 +280,8 @@ export function prepareProposedSegmentsFromSession(params: {
       pointCount: windowPoints.length,
       excludedPointCount: processed.excludedCount,
       gapCount,
-      hasIncompleteRecording:
-        windowPoints.length < 2 || processed.processedCoords.length < 2 || gapCount > 0,
+      hasIncompleteRecording,
+      eligibleForPublication,
       issueMessages: issues,
       suggestedStartNodeId: nearbyStart?.node.id ?? null,
       suggestedEndNodeId: nearbyEnd?.node.id ?? null,
@@ -273,10 +289,94 @@ export function prepareProposedSegmentsFromSession(params: {
     });
   }
 
+  const publishableSegmentCount = drafts.filter((d) => d.eligibleForPublication).length;
+
   return {
     segments: drafts,
     overallIssues,
     totalDistanceMeters: Number(totalDistanceMeters.toFixed(2)),
     totalGaps,
+    publishableSegmentCount,
+    blockedSegmentCount: drafts.length - publishableSegmentCount,
+  };
+}
+
+export interface SplitPolylineResult {
+  canSplit: boolean;
+  reason?: string;
+  firstHalfCoords: LatLngPoint[];
+  secondHalfCoords: LatLngPoint[];
+  firstDistanceMeters: number;
+  secondDistanceMeters: number;
+  distanceToPolylineMeters: number;
+}
+
+/**
+ * Splits an existing walkway polyline cleanly at a confirmed junction coordinate without fabricating new paths.
+ */
+export function splitPolylineAtJunction(
+  coords: LatLngPoint[],
+  junctionCoord: LatLngPoint,
+  maxDistanceMeters = 25,
+): SplitPolylineResult {
+  if (coords.length < 2) {
+    return {
+      canSplit: false,
+      reason: 'Walkway segment does not have enough points to split.',
+      firstHalfCoords: [],
+      secondHalfCoords: [],
+      firstDistanceMeters: 0,
+      secondDistanceMeters: 0,
+      distanceToPolylineMeters: Infinity,
+    };
+  }
+
+  const snap = nearestPointOnPolylineMeters(junctionCoord, coords);
+  if (snap.segmentIndex < 0 || !snap.projected || snap.distanceMeters > maxDistanceMeters) {
+    return {
+      canSplit: false,
+      reason: `Junction is ${Math.round(snap.distanceMeters)} m away from this walkway (must be within ${maxDistanceMeters} m).`,
+      firstHalfCoords: [],
+      secondHalfCoords: [],
+      firstDistanceMeters: 0,
+      secondDistanceMeters: 0,
+      distanceToPolylineMeters: snap.distanceMeters,
+    };
+  }
+
+  const beforeVertices = coords.slice(0, snap.segmentIndex + 1);
+  const afterVertices = coords.slice(snap.segmentIndex + 1);
+
+  const firstHalfCoords: LatLngPoint[] = [...beforeVertices, junctionCoord];
+  const secondHalfCoords: LatLngPoint[] = [junctionCoord, ...afterVertices];
+
+  if (firstHalfCoords.length < 2 || secondHalfCoords.length < 2) {
+    return {
+      canSplit: false,
+      reason: 'Junction matches an existing endpoint; connect directly to that node instead of splitting.',
+      firstHalfCoords: [],
+      secondHalfCoords: [],
+      firstDistanceMeters: 0,
+      secondDistanceMeters: 0,
+      distanceToPolylineMeters: snap.distanceMeters,
+    };
+  }
+
+  const firstDistanceMeters = Math.max(
+    1,
+    Number(calculatePolylineDistanceMeters(firstHalfCoords).toFixed(2)),
+  );
+  const secondDistanceMeters = Math.max(
+    1,
+    Number(calculatePolylineDistanceMeters(secondHalfCoords).toFixed(2)),
+  );
+
+  return {
+    canSplit: true,
+    firstHalfCoords,
+    secondHalfCoords,
+    firstDistanceMeters,
+    secondDistanceMeters,
+    distanceToPolylineMeters: Number(snap.distanceMeters.toFixed(2)),
   };
 }

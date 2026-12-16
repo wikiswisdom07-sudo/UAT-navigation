@@ -8,6 +8,12 @@ export function slugify(input: string): string {
     .replace(/^-|-$/g, '');
 }
 
+export function buildUniqueLocationSlug(input: string): string {
+  const base = slugify(input) || 'place';
+  const suffix = Date.now().toString(36).slice(-4);
+  return `${base}-${suffix}`;
+}
+
 export interface CoordinateValidationResult {
   valid: boolean;
   latitude: number | null;

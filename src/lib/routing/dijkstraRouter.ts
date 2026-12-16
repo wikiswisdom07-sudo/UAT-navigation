@@ -212,6 +212,24 @@ export function generateTurnByTurnInstructions(
     const turnAngle = computeTurnAngleDegrees(bearingIn, bearingOut);
     const absAngle = Math.abs(turnAngle);
 
+    const sameNamedStraight =
+      absAngle <= 22 &&
+      Boolean(prev.edgeName) &&
+      Boolean(curr.edgeName) &&
+      prev.edgeName!.trim().toLowerCase() === curr.edgeName!.trim().toLowerCase() &&
+      (!junctionNode || junctionNode.nodeType === 'crossing');
+
+    const trivialMicroContinuation =
+      absAngle <= 22 &&
+      curr.distanceMeters < 4 &&
+      (!junctionNode || junctionNode.nodeType === 'crossing');
+
+    if ((sameNamedStraight || trivialMicroContinuation) && instructions.length > 0) {
+      const lastInstr = instructions[instructions.length - 1];
+      lastInstr.distanceMeters += Math.round(curr.distanceMeters);
+      continue;
+    }
+
     let maneuver: TurnInstruction['maneuver'] = 'straight';
     let verb = 'Continue straight';
     if (absAngle >= 45 && absAngle <= 140) {
@@ -521,20 +539,21 @@ export function matchUserPositionToNetwork(
   nodes: GraphNode[],
   edges: GraphEdge[],
   toleranceMeters = 35,
+  maxAccuracyMeters = 50,
 ): NetworkMatchResult {
   const publishedNodes = nodes.filter(
     (n) => n.publicationStatus === 'published' && n.verificationStatus === 'verified',
   );
   const nodeMap = new Map(publishedNodes.map((n) => [n.id, n]));
 
-  if (accuracyMeters > 60) {
+  if (accuracyMeters > maxAccuracyMeters) {
     return {
       matched: false,
       nearestNode: null,
       nearestEdgeId: null,
       distanceToNetworkMeters: Infinity,
       snappedPoint: null,
-      reason: `GPS uncertainty (${Math.round(accuracyMeters)} m) is too high to match you reliably to a walkway. Choose a verified starting landmark instead.`,
+      reason: `GPS uncertainty (±${Math.round(accuracyMeters)} m) is too wide to match you reliably to a walkway. Choose Main Gate or Another Place instead.`,
     };
   }
 
@@ -624,7 +643,9 @@ export function evaluateLiveNavigationProgress(params: {
   route: CalculatedRouteResult;
   consecutiveOffRouteCount: number;
   arrivalRadiusMeters?: number;
+  arrivalMaxAccuracyMeters?: number;
   offRouteThresholdMeters?: number;
+  rerouteMaxAccuracyMeters?: number;
   walkingSpeedMps?: number;
 }): {
   distanceToRouteMeters: number;
@@ -636,7 +657,9 @@ export function evaluateLiveNavigationProgress(params: {
   progressWarning: string | null;
 } {
   const arrivalRadius = params.arrivalRadiusMeters ?? 18;
+  const arrivalMaxAccuracy = params.arrivalMaxAccuracyMeters ?? 25;
   const offRouteThreshold = params.offRouteThresholdMeters ?? 30;
+  const rerouteMaxAccuracy = params.rerouteMaxAccuracyMeters ?? 30;
   const speed = params.walkingSpeedMps ?? 1.35;
 
   if (!params.route.found || params.route.polyline.length === 0) {
@@ -660,7 +683,7 @@ export function evaluateLiveNavigationProgress(params: {
   );
 
   // Guard against false arrival declarations when GPS uncertainty is excessive
-  const arrived = params.accuracyMeters <= 25 && distToDest <= arrivalRadius;
+  const arrived = params.accuracyMeters <= arrivalMaxAccuracy && distToDest <= arrivalRadius;
 
   const snap = nearestPointOnPolylineMeters(params.userPosition, params.route.polyline);
 
@@ -673,14 +696,14 @@ export function evaluateLiveNavigationProgress(params: {
     remainingDistanceMeters = calculatePolylineDistanceMeters(tail);
   }
 
-  const reliableReading = params.accuracyMeters <= 30;
+  const reliableReading = params.accuracyMeters <= rerouteMaxAccuracy;
   const isCurrentlyOffRoute = reliableReading && snap.distanceMeters > offRouteThreshold;
   const nextOffRouteCount = isCurrentlyOffRoute ? params.consecutiveOffRouteCount + 1 : 0;
   const shouldReroute = nextOffRouteCount >= 2;
 
   let progressWarning: string | null = null;
-  if (params.accuracyMeters > 25) {
-    progressWarning = `GPS signal accuracy is currently low (±${Math.round(params.accuracyMeters)} m). Arrival and rerouting checks are paused until signal improves.`;
+  if (params.accuracyMeters > arrivalMaxAccuracy) {
+    progressWarning = `GPS accuracy is currently wide (±${Math.round(params.accuracyMeters)} m). Automatic arrival and rerouting checks are paused until signal tightens.`;
   } else if (isCurrentlyOffRoute && !shouldReroute) {
     progressWarning = 'You appear slightly off the suggested walkway. Confirming position...';
   }

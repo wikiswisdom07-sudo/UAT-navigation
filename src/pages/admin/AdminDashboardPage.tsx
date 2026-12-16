@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { GuidedTourDialog } from '../../components/onboarding/GuidedTourDialog';
+import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
   ADMIN_GUIDED_TOUR_STEPS,
   ADMIN_TOUR_STORAGE_KEY,
@@ -40,6 +41,7 @@ import {
 export function AdminDashboardPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { user } = useAdminAuth();
 
   const [snapshot, setSnapshot] = useState<AdminDashboardSnapshot | null>(null);
   const [phase3Counts, setPhase3Counts] = useState<{
@@ -53,10 +55,14 @@ export function AdminDashboardPage() {
   } | null>(null);
   const [unfinishedSession, setUnfinishedSession] = useState<SurveySessionRow | null>(null);
   const [recoveryBuffer, setRecoveryBuffer] = useState<SurveyRecoverySnapshot | null>(() =>
-    loadSurveyRecoverySnapshot(),
+    loadSurveyRecoverySnapshot(user?.id),
   );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRecoveryBuffer(loadSurveyRecoverySnapshot(user?.id));
+  }, [user?.id]);
 
   const [tourOpen, setTourOpen] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -205,7 +211,7 @@ export function AdminDashboardPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    clearSurveyRecoverySnapshot();
+                    clearSurveyRecoverySnapshot(user?.id);
                     setRecoveryBuffer(null);
                   }}
                   className="inline-flex min-h-[44px] items-center gap-1 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-white px-3 py-2 text-xs font-semibold text-[#ED2637] hover:bg-[#FDECEE] cursor-pointer"
@@ -342,7 +348,7 @@ export function AdminDashboardPage() {
                     onClick={() => navigate(`/admin-nav/field-mapping/new?locationId=${loc.id}`)}
                     className="shrink-0 rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 py-1.5 text-xs font-semibold text-[#205A3E] hover:bg-[#F3F7F4] cursor-pointer"
                   >
-                    Map Outdoors
+                    Map This Place
                   </button>
                 </div>
               </li>
@@ -350,6 +356,47 @@ export function AdminDashboardPage() {
           </ul>
         </section>
       ) : null}
+
+      {/* 10-Step Quick-Start Summary Card */}
+      <section className="mt-8 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[#17231E]">
+              Quick-Start Field Mapping Checklist
+            </h2>
+            <p className="text-xs text-[#61736B]">
+              Stand at a building entrance outdoors, follow these 10 steps, and publish verified campus routes.
+            </p>
+          </div>
+          <Link
+            to="/admin-nav/help"
+            className="text-xs font-semibold text-[#205A3E] hover:underline"
+          >
+            Full Guide &amp; Troubleshooting →
+          </Link>
+        </div>
+        <ol className="mt-4 grid grid-cols-1 gap-2 text-xs text-[#43554D] sm:grid-cols-2 lg:grid-cols-5">
+          {[
+            '1. Enable Precise Location outdoors',
+            '2. Open Start Campus Mapping',
+            '3. Check Device Readiness',
+            '4. Mark starting place & snap photo',
+            '5. Save Place & Start Walking',
+            '6. Walk along real footpaths',
+            '7. Tap Mark This Place at stops',
+            '8. Mark junctions in More Options',
+            '9. Tap Finish Mapping & check gaps',
+            '10. Approve & Publish to Public Map',
+          ].map((step) => (
+            <li
+              key={step}
+              className="rounded-md border border-[#DCE5DF] bg-[#F8FAF9] px-3 py-2 font-medium text-[#17231E]"
+            >
+              {step}
+            </li>
+          ))}
+        </ol>
+      </section>
 
       <GuidedTourDialog
         open={tourOpen}

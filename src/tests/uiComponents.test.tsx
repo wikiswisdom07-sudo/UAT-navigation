@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { DigitalCompassCard } from '../components/field/DigitalCompassCard';
 import { OfflineIndicator } from '../components/pwa/OfflineIndicator';
@@ -74,11 +74,12 @@ describe('Field Mapping & Public Navigation UI Components', () => {
       </MemoryRouter>,
     );
     expect(
-      await screen.findByText(/Live campus database connection pending/i),
+      await screen.findByText(/Supabase connection pending/i),
     ).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('Search UAT campus')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Open walking directions/i }));
     expect(screen.getByText(/1\. Where are you\?/i)).toBeInTheDocument();
     expect(screen.getByText(/2\. Where are you going\?/i)).toBeInTheDocument();
-    expect(screen.getByPlaceholderText(/Search buildings, faculties/i)).toBeInTheDocument();
   });
 
   it('renders AdminFieldSurveyRecorderPage guided mapping preparation and starting place form', async () => {

@@ -17,6 +17,7 @@ import { Button } from '../../components/ui/Button';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
   fetchAdminReferenceData,
+  fetchLocationByIdAdmin,
   saveLocationAdmin,
 } from '../../lib/services/adminDataService';
 import { getPublishValidationErrors } from '../../lib/validation/locationValidation';
@@ -112,6 +113,8 @@ export function AdminLocationsPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
+  const [selectedMapLocationId, setSelectedMapLocationId] = useState<string | null>(null);
+  const [selectedMapPhotoUrl, setSelectedMapPhotoUrl] = useState<string | null>(null);
   const [simpleTab, setSimpleTab] = useState<SimpleCategoryTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -288,15 +291,46 @@ export function AdminLocationsPage() {
     }
   };
 
+  const selectedMapLocation = useMemo(
+    () => locations.find((l) => l.id === selectedMapLocationId) ?? null,
+    [locations, selectedMapLocationId],
+  );
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedMapLocation) {
+      setSelectedMapPhotoUrl(null);
+      return;
+    }
+    void fetchLocationByIdAdmin(selectedMapLocation.id)
+      .then((res) => {
+        if (active) setSelectedMapPhotoUrl(res.photos[0]?.previewUrl ?? null);
+      })
+      .catch(() => {
+        if (active) setSelectedMapPhotoUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedMapLocation]);
+
   const mapMarkers = filtered
     .filter((l) => l.latitude !== null && l.longitude !== null)
-    .map((l) => ({
-      id: l.id,
-      name: l.name,
-      latitude: l.latitude as number,
-      longitude: l.longitude as number,
-      isDraft: l.publication_status !== 'published',
-    }));
+    .map((l) => {
+      const cat = categories.find((c) => c.id === l.category_id);
+      return {
+        id: l.id,
+        name: l.name,
+        subtitle: cat?.name,
+        latitude: l.latitude as number,
+        longitude: l.longitude as number,
+        isSelected: l.id === selectedMapLocationId,
+        isDraft: l.publication_status !== 'published',
+        categoryName: cat?.name,
+        categorySlug: cat?.slug,
+        footprintGeoJson: l.footprint_geojson,
+      };
+    });
 
   const verifiedCenter = useMemo(() => {
     const c = campuses[0];
@@ -457,13 +491,94 @@ export function AdminLocationsPage() {
           Loading campus places...
         </div>
       ) : viewMode === 'map' ? (
-        <div className="mt-6">
-          <CampusMapProviderCanvas
-            verifiedCenter={verifiedCenter}
-            markers={mapMarkers}
-            fitCoords={mapMarkers.length > 0 ? mapMarkers : null}
-            heightClassName="h-[480px]"
-          />
+        <div className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className={selectedMapLocation ? 'lg:col-span-8' : 'lg:col-span-12'}>
+            <CampusMapProviderCanvas
+              verifiedCenter={verifiedCenter}
+              campusBoundaryGeoJson={campuses[0]?.boundary_geojson ?? null}
+              markers={mapMarkers}
+              onSelectMarker={(id) => setSelectedMapLocationId(id)}
+              fitCoords={mapMarkers.length > 0 ? mapMarkers : null}
+              heightClassName="h-[520px]"
+            />
+          </div>
+
+          {selectedMapLocation ? (
+            <aside
+              aria-label="Administrator location preview"
+              className="lg:col-span-4 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)] space-y-3 self-start"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-xs font-semibold text-[#39865F]">
+                    {categoryMap.get(selectedMapLocation.category_id) ?? 'Campus Place'}
+                    {' · '}
+                    {getFriendlyStatus(selectedMapLocation).label}
+                  </p>
+                  <h2 className="mt-0.5 text-lg font-bold text-[#17231E]">
+                    {selectedMapLocation.name}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMapLocationId(null)}
+                  className="text-xs font-medium text-[#43554D] hover:underline cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+
+              {selectedMapPhotoUrl ? (
+                <img
+                  src={selectedMapPhotoUrl}
+                  alt={selectedMapLocation.name}
+                  className="aspect-[16/9] w-full rounded-lg object-cover border border-[#DCE5DF]"
+                />
+              ) : null}
+
+              <p className="text-xs text-[#43554D]">
+                {selectedMapLocation.faculty_id
+                  ? facultyMap.get(selectedMapLocation.faculty_id)
+                  : 'General Campus'}
+                {' · '}
+                {selectedMapLocation.publication_status}
+              </p>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <Link
+                  to={`/admin-nav/locations/${selectedMapLocation.id}`}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 text-xs font-semibold text-[#17231E] hover:border-[#205A3E]"
+                >
+                  <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Edit</span>
+                </Link>
+                <Link
+                  to={`/admin-nav/field-mapping/new?locationId=${selectedMapLocation.id}`}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[var(--radius-control)] border border-[#39865F]/40 bg-[#E6EFE9] px-3 text-xs font-semibold text-[#205A3E]"
+                >
+                  <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Remap</span>
+                </Link>
+                <Link
+                  to={`/admin-nav/locations/${selectedMapLocation.id}#photos`}
+                  className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[var(--radius-control)] border border-[#DCE5DF] px-3 text-xs font-semibold text-[#17231E] hover:border-[#205A3E]"
+                >
+                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Photos</span>
+                </Link>
+                {canPublish && selectedMapLocation.publication_status !== 'published' ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleQuickPublish(selectedMapLocation)}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1 rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Publish</span>
+                  </button>
+                ) : null}
+              </div>
+            </aside>
+          ) : null}
         </div>
       ) : (
         <div className="mt-6 overflow-hidden rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white shadow-[var(--shadow-card)]">

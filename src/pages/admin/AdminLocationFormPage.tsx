@@ -4,6 +4,7 @@ import { ArrowLeft, Camera, CheckCircle2, Compass, DoorOpen, Plus, Star, Trash2,
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { PhotoPickerField } from '../../components/media/PhotoPickerField';
 import { Button } from '../../components/ui/Button';
+import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
   addEntranceAdmin,
@@ -59,7 +60,7 @@ export function AdminLocationFormPage() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // Location Form Fields
@@ -374,12 +375,7 @@ export function AdminLocationFormPage() {
       </Link>
 
       {error ? (
-        <div
-          role="alert"
-          className="mt-4 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637]"
-        >
-          {error}
-        </div>
+        <ErrorAlert error={error} onDismiss={() => setError(null)} className="mt-4" />
       ) : null}
 
       {successMsg ? (
@@ -800,7 +796,15 @@ export function AdminLocationFormPage() {
                                 ent.id,
                                 'verified',
                                 ent.access_type,
-                              ).then(() => reloadEditChildren(id))
+                              )
+                                .then(() => reloadEditChildren(id))
+                                .catch((err: unknown) =>
+                                  setError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Could not verify entrance.',
+                                  ),
+                                )
                             }
                             className="mt-1 inline-flex items-center gap-1 font-semibold text-[#205A3E] hover:underline cursor-pointer"
                           >
@@ -918,9 +922,15 @@ export function AdminLocationFormPage() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void setPrimaryPhotoAdmin(id, photo.id).then(() =>
-                                    reloadEditChildren(id),
-                                  )
+                                  void setPrimaryPhotoAdmin(id, photo.id)
+                                    .then(() => reloadEditChildren(id))
+                                    .catch((err: unknown) =>
+                                      setError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Could not set primary photograph.',
+                                      ),
+                                    )
                                 }
                                 className="inline-flex items-center gap-1 text-[#205A3E] font-medium hover:underline cursor-pointer"
                               >
@@ -933,9 +943,15 @@ export function AdminLocationFormPage() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  void publishCampusPhotoAdmin(photo).then(() =>
-                                    reloadEditChildren(id),
-                                  )
+                                  void publishCampusPhotoAdmin(photo)
+                                    .then(() => reloadEditChildren(id))
+                                    .catch((err: unknown) =>
+                                      setError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Could not publish photograph.',
+                                      ),
+                                    )
                                 }
                                 className="inline-flex items-center gap-1 text-[#39865F] font-semibold hover:underline cursor-pointer"
                               >
@@ -947,9 +963,15 @@ export function AdminLocationFormPage() {
                             <button
                               type="button"
                               onClick={() =>
-                                void deletePhotoAdmin(photo).then(() =>
-                                  reloadEditChildren(id),
-                                )
+                                void deletePhotoAdmin(photo)
+                                  .then(() => reloadEditChildren(id))
+                                  .catch((err: unknown) =>
+                                    setError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Could not remove photograph.',
+                                    ),
+                                  )
                               }
                               className="inline-flex items-center gap-1 text-[#ED2637] hover:underline cursor-pointer"
                             >

@@ -234,4 +234,39 @@ describe('Dijkstra Pedestrian Campus Router', () => {
     });
     expect(arrivedOk.arrived).toBe(true);
   });
+
+  it('consolidates consecutive same-named straight crossing segments and honors configurable GPS accuracy ceilings', () => {
+    const p1 = makeNode('P1', 'Gate', 5.1, 6.065, { nodeType: 'building_entrance' });
+    const p2 = makeNode('P2', 'Cross 1', 5.1003, 6.065, { nodeType: 'crossing' });
+    const p3 = makeNode('P3', 'Admin Block', 5.1006, 6.065, { nodeType: 'building_entrance' });
+    const seg1 = makeEdge('s1', p1, p2, 33, { edgeName: 'Central Avenue' });
+    const seg2 = makeEdge('s2', p2, p3, 33, { edgeName: 'Central Avenue' });
+
+    const straightRoute = findShortestWalkingRoute([p1, p2, p3], [seg1, seg2], 'P1', 'P3');
+    expect(straightRoute.found).toBe(true);
+    // Consolidated into Depart (66 m) + Arrive without redundant straight step at crossing
+    expect(straightRoute.instructions).toHaveLength(2);
+    expect(straightRoute.instructions[0].distanceMeters).toBe(66);
+
+    // Accuracy 55m exceeds default maxAccuracyMeters=50, but passes when widened to 70m
+    expect(
+      matchUserPositionToNetwork(
+        { latitude: 5.1, longitude: 6.065 },
+        55,
+        [p1, p2, p3],
+        [seg1, seg2],
+        35,
+      ).matched,
+    ).toBe(false);
+    expect(
+      matchUserPositionToNetwork(
+        { latitude: 5.1, longitude: 6.065 },
+        55,
+        [p1, p2, p3],
+        [seg1, seg2],
+        35,
+        70,
+      ).matched,
+    ).toBe(true);
+  });
 });

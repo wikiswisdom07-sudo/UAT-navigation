@@ -13,6 +13,7 @@ import { CampusMapProviderCanvas } from '../../components/map/CampusMapProviderC
 import type { MapMarkerItem, MapPolylineItem } from '../../components/map/LeafletMapCanvas';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { haversineDistanceMeters, parseLineStringGeoJson } from '../../lib/geospatial/geometry';
+import { splitPolylineAtJunction } from '../../lib/geospatial/guidedRouteBuilder';
 import { fetchAdminReferenceData } from '../../lib/services/adminDataService';
 import {
   createRouteClosureAdmin,
@@ -21,6 +22,7 @@ import {
   reopenRouteClosureAdmin,
   saveNavigationEdgeAdmin,
   saveNavigationNodeAdmin,
+  splitNavigationEdgeAtJunctionAdmin,
   type MapRevisionRow,
   type NavigationEdgeRow,
   type NavigationNodeRow,
@@ -74,6 +76,10 @@ export function AdminRoutesGraphPage() {
   // Publish revision form
   const [revisionLabel, setRevisionLabel] = useState('');
   const [revisionSummary, setRevisionSummary] = useState('');
+
+  // Split edge at junction form
+  const [splitEdgeId, setSplitEdgeId] = useState('');
+  const [splitJunctionNodeId, setSplitJunctionNodeId] = useState('');
 
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -349,6 +355,62 @@ export function AdminRoutesGraphPage() {
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
+  const splitEdgePreview = useMemo(() => {
+    const edge = edges.find((e) => e.id === splitEdgeId);
+    const node = nodes.find((n) => n.id === splitJunctionNodeId);
+    if (!edge || !node) return null;
+    if (edge.from_node_id === node.id || edge.to_node_id === node.id) {
+      return {
+        canSplit: false,
+        reason: 'This node is already an endpoint of the selected walkway.',
+        firstHalfCoords: [],
+        secondHalfCoords: [],
+        firstDistanceMeters: 0,
+        secondDistanceMeters: 0,
+        distanceToPolylineMeters: 0,
+      };
+    }
+    const coords = parseLineStringGeoJson(edge.path_geojson);
+    return splitPolylineAtJunction(
+      coords,
+      { latitude: Number(node.latitude), longitude: Number(node.longitude) },
+      25,
+    );
+  }, [edges, nodes, splitEdgeId, splitJunctionNodeId]);
+
+  const handleSplitSelectedEdge = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!user || !splitEdgePreview?.canSplit) return;
+    const edge = edges.find((item) => item.id === splitEdgeId);
+    const node = nodes.find((item) => item.id === splitJunctionNodeId);
+    if (!edge || !node) return;
+
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await splitNavigationEdgeAtJunctionAdmin({
+        existingEdge: edge,
+        junctionNode: node,
+        firstHalfCoords: splitEdgePreview.firstHalfCoords,
+        secondHalfCoords: splitEdgePreview.secondHalfCoords,
+        firstDistanceMeters: splitEdgePreview.firstDistanceMeters,
+        secondDistanceMeters: splitEdgePreview.secondDistanceMeters,
+        actorId: user.id,
+      });
+      setSplitEdgeId('');
+      setSplitJunctionNodeId('');
+      await loadGraph();
+      setNotice(
+        `Split walkway "${edge.edge_name ?? edge.id}" at "${node.name}".`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to split walkway edge.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <AdminLayout
       title="Pedestrian Navigation Graph & Closures"
@@ -591,6 +653,63 @@ export function AdminRoutesGraphPage() {
               Connect Walkway Edge
             </button>
           </form>
+
+          {/* Split Walkway Edge at Junction Node */}
+          <form
+            onSubmit={handleSplitSelectedEdge}
+            className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-4 space-y-3"
+          >
+            <div className="flex items-center gap-2">
+              <GitBranch className="h-4 w-4 text-[#205A3E]" aria-hidden="true" />
+              <h2 className="text-sm font-bold text-[#17231E]">
+                Split Edge at Junction Node
+              </h2>
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              <select
+                value={splitEdgeId}
+                onChange={(e) => setSplitEdgeId(e.target.value)}
+                className="min-h-[38px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2 text-xs"
+              >
+                <option value="">Choose walkway edge to split...</option>
+                {edges.map((edge) => (
+                  <option key={edge.id} value={edge.id}>
+                    {edge.edge_name ?? edge.id} ({Math.round(Number(edge.distance_meters))} m)
+                  </option>
+                ))}
+              </select>
+              <select
+                value={splitJunctionNodeId}
+                onChange={(e) => setSplitJunctionNodeId(e.target.value)}
+                className="min-h-[38px] rounded-[var(--radius-control)] border border-[#C3D2C8] px-2 text-xs"
+              >
+                <option value="">Choose junction node (within 25 m)...</option>
+                {nodes.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {splitEdgePreview ? (
+              <p
+                className={`text-[11px] ${
+                  splitEdgePreview.canSplit ? 'text-[#205A3E]' : 'text-[#92400E]'
+                }`}
+              >
+                {splitEdgePreview.canSplit
+                  ? `Ready to split (${splitEdgePreview.distanceToPolylineMeters} m from walkway): ${Math.round(splitEdgePreview.firstDistanceMeters)} m + ${Math.round(splitEdgePreview.secondDistanceMeters)} m`
+                  : splitEdgePreview.reason}
+              </p>
+            ) : null}
+            <button
+              type="submit"
+              disabled={busy || !splitEdgePreview?.canSplit}
+              className="min-h-[38px] w-full rounded-[var(--radius-control)] border border-[#205A3E] bg-[#E6EFE9] px-3 text-xs font-semibold text-[#205A3E] disabled:opacity-50 cursor-pointer"
+            >
+              Split Walkway Edge
+            </button>
+          </form>
         </div>
       </div>
 
@@ -779,7 +898,15 @@ export function AdminRoutesGraphPage() {
                         <button
                           type="button"
                           onClick={() =>
-                            void reopenRouteClosureAdmin(c.id, c.edge_id).then(loadGraph)
+                            void reopenRouteClosureAdmin(c.id, c.edge_id)
+                              .then(loadGraph)
+                              .catch((err: unknown) =>
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Could not reopen closed path.',
+                                ),
+                              )
                           }
                           className="inline-flex items-center gap-1 rounded border border-[#205A3E] bg-[#E6EFE9] px-3 py-1 font-semibold text-[#205A3E] cursor-pointer"
                         >

@@ -32,7 +32,7 @@ export function AdminReviewPage() {
     try {
       const [ref, sessionList] = await Promise.all([
         fetchAdminReferenceData(),
-        fetchSurveySessionsAdmin().catch(() => [] as SurveySessionRow[]),
+        fetchSurveySessionsAdmin(),
       ]);
       setLocations(
         ref.locations.filter(

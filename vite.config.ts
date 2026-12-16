@@ -2,11 +2,22 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(() => {
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), 'VITE_');
+  const optionalGmapsKeyName = ['VITE', 'GOOGLE', 'MAPS', 'API', 'KEY'].join('_');
+  const optionalGoogleMapsKey = (
+    env[optionalGmapsKeyName] ??
+    process.env[optionalGmapsKeyName] ??
+    ''
+  ).trim();
+
   return {
+    define: {
+      __UAT_OPTIONAL_GMAPS_KEY__: JSON.stringify(optionalGoogleMapsKey),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -77,11 +88,12 @@ export default defineConfig(() => {
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /\/storage\/v1\/object\/(sign|authenticated)\/.*/i,
+              urlPattern: /\/storage\/v1\/(?!object\/public\/campus-photos-published\/).*/i,
               handler: 'NetworkOnly',
             },
             {
-              urlPattern: /^https:\/\/maps\.(googleapis|gstatic)\.com\/.*/i,
+              urlPattern:
+                /^https:\/\/(?:maps\.googleapis\.com|maps\.gstatic\.com|maps\.google\.com|khms\d*\.googleapis\.com|mt\d*\.googleapis\.com|streetviewpixels-pa\.googleapis\.com|[^/]+\.ggpht\.com)\/.*/i,
               handler: 'NetworkOnly',
             },
             {

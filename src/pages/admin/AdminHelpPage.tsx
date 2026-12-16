@@ -105,6 +105,126 @@ export function AdminHelpPage() {
           </div>
         </section>
 
+        <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-4">
+          <div>
+            <h2 className="text-lg font-bold text-[#17231E]">
+              10-Step Campus Mapping Quick-Start Guide
+            </h2>
+            <p className="mt-1 text-xs text-[#43554D]">
+              Follow these steps outdoors on your smartphone for clean building pins and connected walking routes.
+            </p>
+          </div>
+
+          <ol className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs text-[#43554D]">
+            {[
+              {
+                title: '1. Enable Precise Location Outdoors',
+                body: 'Turn on Precise Location in Chrome (Android) or Safari (iPhone) and stand in clear sky away from thick overhangs.',
+              },
+              {
+                title: '2. Open Start Campus Mapping',
+                body: 'Sign in to Admin Home and tap Start Campus Mapping, or choose Map This Place next to any unmapped faculty or location.',
+              },
+              {
+                title: '3. Check Device Readiness',
+                body: 'Tap Get My Location and wait 1–3 seconds while GPS locks in. Confirm compass, camera, and internet/backup status.',
+              },
+              {
+                title: '4. Mark Starting Place & Take Photo',
+                body: 'Choose New Campus Place, Existing Place, or Faculty/Department at the entrance and snap or choose a clear photo.',
+              },
+              {
+                title: '5. Save Place & Start Walking',
+                body: 'Tap Save Place & Start Walking. Your GPS path recorder starts immediately and saves locally if data drops.',
+              },
+              {
+                title: '6. Walk Naturally Along Real Paths',
+                body: 'Keep your screen awake and walk along paved walkways or footpaths so the red track mirrors real pedestrian paths.',
+              },
+              {
+                title: '7. Tap Mark This Place at Next Building',
+                body: 'At each destination, tap Mark This Place without stopping your walk. Let the multi-sample check settle and save.',
+              },
+              {
+                title: '8. Mark Path Junctions Along Crossroads',
+                body: 'Open More Options > Mark a Junction at major path forks so routes from different days can connect cleanly.',
+              },
+              {
+                title: '9. Finish Mapping & Inspect Gaps',
+                body: 'Tap Finish Mapping at the end of your walk. Review any sections marked with a GPS gap or record missing links separately.',
+              },
+              {
+                title: '10. Approve & Publish to Public Map',
+                body: 'Review places, photos, and connections, then click Approve & Publish Campus Map to make routes live.',
+              },
+            ].map((item) => (
+              <li
+                key={item.title}
+                className="rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] p-3"
+              >
+                <p className="font-bold text-[#17231E]">{item.title}</p>
+                <p className="mt-1 leading-relaxed">{item.body}</p>
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 shadow-[var(--shadow-card)] space-y-4">
+          <div>
+            <h2 className="text-lg font-bold text-[#17231E]">
+              Field Troubleshooting Cards
+            </h2>
+            <p className="mt-1 text-xs text-[#43554D]">
+              Quick answers for common smartphone situations in the field.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 text-xs">
+            {[
+              {
+                title: 'Weak or Wide GPS (±30 m+)',
+                body: 'Move 5–10 m away from tall concrete walls or thick trees, wait 2–3 seconds, and tap Refresh GPS Position. If still wide, save as Draft and refine coordinates on the Review page.',
+              },
+              {
+                title: 'Camera Pause or Upload Retry',
+                body: 'Short camera pauses under 90 seconds resume smoothly. If a photo upload fails on weak mobile data, keep walking and tap Retry Photo or add it later in Review.',
+              },
+              {
+                title: 'Internet Drop During Walk',
+                body: 'Recorded track points stay buffered in your phone browser storage and upload in batches once mobile data returns.',
+              },
+              {
+                title: 'Updating Existing Locations',
+                body: 'Choose Existing Place on Step 2 or Mark This Place. Check "Update existing coordinates with my current GPS position" only if you are standing at a better outdoor entrance.',
+              },
+              {
+                title: 'Marking Junctions & Crossroads',
+                body: 'Mark junctions where sidewalks split toward multiple buildings. In Review or Routes & Closures, split existing walkways at confirmed junctions to join networks cleanly.',
+              },
+              {
+                title: 'Route Review & Endpoint Trimming',
+                body: 'Open Inspect Individual GPS Points & Trim Endpoints on Review if stationary warm-up points appeared before you began walking.',
+              },
+              {
+                title: 'Missing Paths / GPS Gaps',
+                body: 'Sections with GPS signal gaps are blocked from automatic publishing so students never receive broken straight-line directions. Tap Record Missing Section to walk just that link.',
+              },
+              {
+                title: 'Publication Errors or Permissions',
+                body: 'Verify only Reviewer or Super Admin accounts are publishing, check your login session, and ensure the location has valid coordinates or a parent building before publishing.',
+              },
+            ].map((card) => (
+              <div
+                key={card.title}
+                className="rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] p-3.5"
+              >
+                <p className="font-bold text-[#17231E]">{card.title}</p>
+                <p className="mt-1 text-[#43554D] leading-relaxed">{card.body}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
         <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 space-y-3">
           <div className="flex items-center gap-2">
             <ImageIcon className="h-5 w-5 text-[#39865F]" aria-hidden="true" />

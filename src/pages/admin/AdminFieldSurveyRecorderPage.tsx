@@ -11,6 +11,8 @@ import {
   Flag,
   Lock,
   MapPin,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   Plus,
@@ -21,17 +23,27 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import { APP_ENV_CONFIG } from '../../config/env';
 import { AdminLayout } from '../../components/admin/AdminLayout';
 import { DigitalCompassCard } from '../../components/field/DigitalCompassCard';
-import { CampusMapProviderCanvas } from '../../components/map/CampusMapProviderCanvas';
+import {
+  CampusMapProviderCanvas,
+  type MapProviderMode,
+} from '../../components/map/CampusMapProviderCanvas';
 import type { MapMarkerItem, MapPolylineItem } from '../../components/map/LeafletMapCanvas';
 import { PhotoPickerField } from '../../components/media/PhotoPickerField';
 import { useAdminAuth } from '../../context/AdminAuthContext';
+import { haversineDistanceMeters } from '../../lib/geospatial/geometry';
 import {
   aggregateStationarySamples,
+  assessGpsReadingForOperation,
   classifyGpsAccuracy,
+  createGpsPolicyFromSettings,
+  createTrackThresholdsFromPolicy,
+  DEFAULT_GPS_OPERATION_POLICY,
   evaluateTrackPoint,
   type EvaluatedTrackPoint,
+  type GpsOperationPolicyConfig,
   type RawGpsReading,
 } from '../../lib/geospatial/gpsQuality';
 import { prepareProposedSegmentsFromSession } from '../../lib/geospatial/guidedRouteBuilder';
@@ -41,11 +53,13 @@ import {
   saveSurveyRecoverySnapshot,
   type SurveyRecoverySnapshot,
 } from '../../lib/geospatial/surveyRecoveryBuffer';
+import { useDeviceCompass } from '../../lib/hooks/useDeviceCompass';
 import { useGeolocationTracker } from '../../lib/hooks/useGeolocationTracker';
 import { useOnlineStatus } from '../../lib/hooks/useOnlineStatus';
 import { useWakeLock } from '../../lib/hooks/useWakeLock';
 import {
   fetchAdminReferenceData,
+  fetchGpsPolicySettingsAdmin,
   saveLocationAdmin,
   uploadCampusPhotoAdmin,
 } from '../../lib/services/adminDataService';
@@ -66,21 +80,27 @@ import type {
   LocationRow,
 } from '../../lib/services/campusDataService';
 import type { CheckpointType } from '../../lib/supabase/schema.types';
-import { slugify } from '../../lib/validation/locationValidation';
+import { buildUniqueLocationSlug } from '../../lib/validation/locationValidation';
 
 type PlaceSelectionMode = 'existing' | 'academic' | 'new';
 
-function formatFriendlyGpsBadge(accuracyMeters: number | null): {
+function formatFriendlyGpsBadge(
+  accuracyMeters: number | null,
+  policy: GpsOperationPolicyConfig,
+): {
   label: string;
   className: string;
 } {
   if (accuracyMeters === null) {
     return {
-      label: 'Waiting for GPS',
+      label: 'Checking GPS...',
       className: 'border-[#DCE5DF] bg-[#F3F7F4] text-[#43554D]',
     };
   }
-  const cls = classifyGpsAccuracy(accuracyMeters);
+  const cls = classifyGpsAccuracy(accuracyMeters, {
+    preferredMaxMeters: policy.entrancePreferredMaxMeters,
+    cautionMaxMeters: policy.entranceCautionMaxMeters,
+  });
   if (cls === 'preferred') {
     return {
       label: `Strong GPS (±${Math.round(accuracyMeters)} m)`,
@@ -94,8 +114,8 @@ function formatFriendlyGpsBadge(accuracyMeters: number | null): {
     };
   }
   return {
-    label: `Poor GPS (±${Math.round(accuracyMeters)} m)`,
-    className: 'border-[#ED2637]/40 bg-[#FDECEE] text-[#ED2637]',
+    label: `Uncertain GPS (±${Math.round(accuracyMeters)} m)`,
+    className: 'border-[#B45309]/40 bg-[#FEF3C7] text-[#92400E]',
   };
 }
 
@@ -106,6 +126,7 @@ export function AdminFieldSurveyRecorderPage() {
   const { user } = useAdminAuth();
   const isOnline = useOnlineStatus();
   const gps = useGeolocationTracker();
+  const compass = useDeviceCompass(true);
   const wakeLock = useWakeLock();
 
   const [campusId, setCampusId] = useState('');
@@ -114,6 +135,9 @@ export function AdminFieldSurveyRecorderPage() {
   const [faculties, setFaculties] = useState<FacultyRow[]>([]);
   const [departments, setDepartments] = useState<DepartmentRow[]>([]);
   const [locations, setLocations] = useState<LocationRow[]>([]);
+  const [gpsPolicy, setGpsPolicy] = useState<GpsOperationPolicyConfig>(
+    DEFAULT_GPS_OPERATION_POLICY,
+  );
 
   const [session, setSession] = useState<SurveySessionRow | null>(null);
   const [points, setPoints] = useState<EvaluatedTrackPoint[]>([]);
@@ -122,6 +146,12 @@ export function AdminFieldSurveyRecorderPage() {
   const [lastGpsSkipNotice, setLastGpsSkipNotice] = useState<string | null>(null);
   const [visibilityWarning, setVisibilityWarning] = useState<string | null>(null);
   const [unfinishedRecovery, setUnfinishedRecovery] = useState<SurveyRecoverySnapshot | null>(null);
+  const [lastConfirmedPos, setLastConfirmedPos] = useState<{
+    latitude: number;
+    longitude: number;
+    label: string;
+    recordedAtIso: string;
+  } | null>(null);
 
   const [loadingInit, setLoadingInit] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -142,6 +172,7 @@ export function AdminFieldSurveyRecorderPage() {
   const [startMode, setStartMode] = useState<PlaceSelectionMode>('new');
   const [startSearch, setStartSearch] = useState('');
   const [startLocationId, setStartLocationId] = useState('');
+  const [replaceStartCoords, setReplaceStartCoords] = useState(false);
   const [startAcademicKey, setStartAcademicKey] = useState('');
   const [startPlaceName, setStartPlaceName] = useState('');
   const [startCategoryId, setStartCategoryId] = useState('');
@@ -156,6 +187,9 @@ export function AdminFieldSurveyRecorderPage() {
   // Stage 3: Walking Screen UI toggles
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(false);
   const [gpsDetailsOpen, setGpsDetailsOpen] = useState(false);
+  const [fieldFullScreen, setFieldFullScreen] = useState(false);
+  const [followHeading, setFollowHeading] = useState(false);
+  const [fieldMapMode, setFieldMapMode] = useState<MapProviderMode>('leaflet_osm');
 
   // Stage 4: Mark Another Place While Walking Modal
   const [markPlaceOpen, setMarkPlaceOpen] = useState(false);
@@ -164,6 +198,7 @@ export function AdminFieldSurveyRecorderPage() {
   const [markMode, setMarkMode] = useState<PlaceSelectionMode>('new');
   const [markSearch, setMarkSearch] = useState('');
   const [markExistingLocationId, setMarkExistingLocationId] = useState('');
+  const [replaceMarkCoords, setReplaceMarkCoords] = useState(false);
   const [markAcademicKey, setMarkAcademicKey] = useState('');
   const [markPlaceName, setMarkPlaceName] = useState('');
   const [markCategoryId, setMarkCategoryId] = useState('');
@@ -201,14 +236,27 @@ export function AdminFieldSurveyRecorderPage() {
   distanceRef.current = recordedDistance;
   const sessionRef = useRef<SurveySessionRow | null>(null);
   sessionRef.current = session;
+  const lastConfirmedRef = useRef(lastConfirmedPos);
+  lastConfirmedRef.current = lastConfirmedPos;
+  const hiddenStateRef = useRef<{
+    atMs: number;
+    reading: RawGpsReading | null;
+  } | null>(null);
 
   // Initialize reference lists, query param pre-selection, or existing session resume
   useEffect(() => {
     let active = true;
     void (async () => {
       try {
-        const refData = await fetchAdminReferenceData();
+        const [refData, policySettings] = await Promise.all([
+          fetchAdminReferenceData(),
+          typeof fetchGpsPolicySettingsAdmin === 'function'
+            ? fetchGpsPolicySettingsAdmin().catch(() => null)
+            : Promise.resolve(null),
+        ]);
         if (!active) return;
+
+        setGpsPolicy(createGpsPolicyFromSettings(policySettings));
 
         const campus = refData.campuses[0] ?? null;
         if (campus) {
@@ -260,11 +308,8 @@ export function AdminFieldSurveyRecorderPage() {
             }
           }
 
-          const localSnap = loadSurveyRecoverySnapshot();
-          if (
-            localSnap &&
-            (!user?.id || !localSnap.administratorId || localSnap.administratorId === user.id)
-          ) {
+          const localSnap = loadSurveyRecoverySnapshot(user?.id);
+          if (localSnap) {
             setUnfinishedRecovery(localSnap);
           }
         }
@@ -294,12 +339,8 @@ export function AdminFieldSurveyRecorderPage() {
               distanceFromPreviousMeters: 0,
             }));
 
-            const recovery = loadSurveyRecoverySnapshot();
-            if (
-              recovery &&
-              recovery.sessionId === routeSessionId &&
-              (!user?.id || !recovery.administratorId || recovery.administratorId === user.id)
-            ) {
+            const recovery = loadSurveyRecoverySnapshot(user?.id);
+            if (recovery && recovery.sessionId === routeSessionId) {
               const seenIds = new Set(dbPoints.map((p) => p.clientPointId));
               const merged = [...dbPoints];
               for (const localPt of recovery.points) {
@@ -315,6 +356,9 @@ export function AdminFieldSurveyRecorderPage() {
                   recovery.recordedDistanceMeters,
                 ),
               );
+              if (recovery.lastConfirmedPosition) {
+                setLastConfirmedPos(recovery.lastConfirmedPosition);
+              }
               if (recovery.interruptionNote) {
                 setVisibilityWarning(recovery.interruptionNote);
               }
@@ -323,6 +367,19 @@ export function AdminFieldSurveyRecorderPage() {
               setRecordedDistance(Number(detail.session.recorded_distance_meters));
             }
             setCheckpoints(detail.checkpoints);
+            const lastValidPt = [...dbPoints].reverse().find((p) => !p.isExcluded);
+            if (lastValidPt) {
+              setLastConfirmedPos((prev) =>
+                prev ?? {
+                  latitude: lastValidPt.latitude,
+                  longitude: lastValidPt.longitude,
+                  label:
+                    detail.checkpoints[detail.checkpoints.length - 1]?.label ??
+                    'Last saved track point',
+                  recordedAtIso: lastValidPt.recordedAtIso,
+                },
+              );
+            }
           }
         }
       } catch (err) {
@@ -345,6 +402,7 @@ export function AdminFieldSurveyRecorderPage() {
       nextPoints: EvaluatedTrackPoint[],
       nextDistance: number,
       interruptionNote: string | null = null,
+      confirmedPos = lastConfirmedRef.current,
     ) => {
       saveSurveyRecoverySnapshot({
         sessionId: nextSession.id,
@@ -362,6 +420,7 @@ export function AdminFieldSurveyRecorderPage() {
         pendingCheckpoints: [],
         lastUpdatedIso: new Date().toISOString(),
         interruptionNote,
+        lastConfirmedPosition: confirmedPos,
       });
     },
     [],
@@ -385,7 +444,7 @@ export function AdminFieldSurveyRecorderPage() {
           );
           const allSynced = updated.every((p) => p.syncStatus === 'synced');
           if (allSynced && activeSession.session_status !== 'recording') {
-            clearSurveyRecoverySnapshot();
+            clearSurveyRecoverySnapshot(user?.id);
           } else {
             persistRecovery(activeSession, updated, distanceRef.current);
           }
@@ -398,33 +457,62 @@ export function AdminFieldSurveyRecorderPage() {
           gap_count: targetList.filter((p) => p.isGapMarker).length,
         });
       } catch (err) {
-        setError(
+        setStatusNotice(
           err instanceof Error
             ? `Saved safely on this phone; sync will retry when connection improves (${err.message}).`
-            : 'Saved safely on this phone; waiting for stronger internet connection to sync.',
+            : 'Saved safely on this phone; waiting for internet connection to sync.',
         );
       } finally {
         setSyncing(false);
       }
     },
-    [isOnline, persistRecovery],
+    [isOnline, persistRecovery, user?.id],
   );
 
-  // Warn and preserve snapshot when screen locks or browser is backgrounded
+  // Preserve snapshot when opening camera or switching apps; only warn on extended gaps
   useEffect(() => {
     const handleVisibility = () => {
       const s = sessionRef.current;
       if (!s || s.session_status !== 'recording') return;
       if (document.hidden) {
-        const note =
-          'Recording interrupted when your screen locked or switched apps. Keep walking and tap Resume if needed.';
-        setVisibilityWarning(note);
-        persistRecovery(s, pointsRef.current, distanceRef.current, note);
+        hiddenStateRef.current = {
+          atMs: Date.now(),
+          reading: gps.currentReading,
+        };
+        persistRecovery(s, pointsRef.current, distanceRef.current, null);
+      } else {
+        const snapshot = hiddenStateRef.current;
+        hiddenStateRef.current = null;
+        if (!snapshot) return;
+
+        const elapsedMs = Date.now() - snapshot.atMs;
+        const currentR = gps.currentReading;
+        const jumpDist =
+          snapshot.reading && currentR
+            ? haversineDistanceMeters(
+                snapshot.reading.latitude,
+                snapshot.reading.longitude,
+                currentR.latitude,
+                currentR.longitude,
+              )
+            : 0;
+
+        if (elapsedMs < 90_000 && jumpDist <= 25) {
+          setVisibilityWarning(null);
+          setStatusNotice(
+            'Screen or camera pause handled smoothly — your walk continues.',
+          );
+        } else {
+          const note =
+            'Mapping paused while your screen locked or left the browser. Check your position or use the recovery options below.';
+          setVisibilityWarning(note);
+          persistRecovery(s, pointsRef.current, distanceRef.current, note);
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [persistRecovery]);
+  }, [persistRecovery, gps.currentReading]);
 
   // Periodic background batch sync while recording
   useEffect(() => {
@@ -442,10 +530,13 @@ export function AdminFieldSurveyRecorderPage() {
 
       const prevPoints = pointsRef.current;
       const prevAccepted = prevPoints.length > 0 ? prevPoints[prevPoints.length - 1] : null;
+      const trackThresholds = createTrackThresholdsFromPolicy(gpsPolicy);
       const outcome = evaluateTrackPoint(
         reading,
         prevAccepted,
         prevAccepted?.headingDegrees ?? null,
+        undefined,
+        trackThresholds,
       );
 
       if (!outcome.acceptedForTrack) {
@@ -460,7 +551,7 @@ export function AdminFieldSurveyRecorderPage() {
       setLastGpsSkipNotice(null);
       const nextSeq =
         prevPoints.length > 0
-          ? prevPoints[prevPoints.length - 1].sequenceNumber + 1
+          ? Math.max(...prevPoints.map((p) => p.sequenceNumber)) + 1
           : 1;
 
       const newPoint: EvaluatedTrackPoint = {
@@ -480,13 +571,27 @@ export function AdminFieldSurveyRecorderPage() {
         ? Number((distanceRef.current + outcome.distanceFromPreviousMeters).toFixed(2))
         : distanceRef.current;
 
+      const nextConfirmed =
+        !newPoint.isExcluded && !newPoint.isGapMarker
+          ? {
+              latitude: newPoint.latitude,
+              longitude: newPoint.longitude,
+              label: `Track point #${newPoint.sequenceNumber}`,
+              recordedAtIso: newPoint.recordedAtIso,
+            }
+          : lastConfirmedRef.current;
+
+      if (nextConfirmed && nextConfirmed !== lastConfirmedRef.current) {
+        setLastConfirmedPos(nextConfirmed);
+      }
+
       setPoints(nextPoints);
       setRecordedDistance(nextDistance);
-      persistRecovery(currentSession, nextPoints, nextDistance, null);
+      persistRecovery(currentSession, nextPoints, nextDistance, null, nextConfirmed);
 
       if (outcome.isGapMarker) {
         setVisibilityWarning(
-          'GPS signal pause detected during your walk. You can review this section after finishing.',
+          'GPS signal pause detected during your walk. You can review or re-walk any missing section before publishing.',
         );
       }
 
@@ -495,7 +600,7 @@ export function AdminFieldSurveyRecorderPage() {
         void syncPendingPoints(nextPoints);
       }
     },
-    [persistRecovery, syncPendingPoints],
+    [gpsPolicy, persistRecovery, syncPendingPoints],
   );
 
   // Academic options list (Faculties & Departments with quick status info)
@@ -541,13 +646,33 @@ export function AdminFieldSurveyRecorderPage() {
   const handleGetMyLocation = async () => {
     setError(null);
     setStatusNotice(null);
+    gps.clearError();
     try {
-      const reading = await gps.captureSingleReading(true);
-      setStatusNotice(
-        `GPS ready (±${Math.round(reading.accuracyMeters)} m). You are ready to mark your starting place.`,
+      const reading = await gps.acquireInitialFix({
+        highAccuracy: true,
+        targetAccuracyMeters: gpsPolicy.entrancePreferredMaxMeters,
+        settleWaitMs: 2500,
+      });
+      const assessment = assessGpsReadingForOperation(
+        reading,
+        'entrance_capture',
+        gpsPolicy,
       );
+      if (assessment.tier === 'good') {
+        setStatusNotice(
+          `GPS ready (±${Math.round(reading.accuracyMeters)} m). You are ready to mark your starting place.`,
+        );
+      } else if (assessment.tier === 'moderate') {
+        setStatusNotice(
+          `GPS ready (±${Math.round(reading.accuracyMeters)} m) — moderate accuracy. Step outdoors if possible or start carefully.`,
+        );
+      } else {
+        setStatusNotice(
+          `GPS ready (±${Math.round(reading.accuracyMeters)} m) — wide uncertainty. Move to open sky before direct publishing, or save as Draft for review.`,
+        );
+      }
     } catch {
-      setError('Waiting for your location. Move to an open outdoor area and try again.');
+      // Handled calmly by the GPS Signal Status card in Stage 1 / Stage 3 without red panic banner
     }
   };
 
@@ -625,20 +750,32 @@ export function AdminFieldSurveyRecorderPage() {
         Date.now() - Date.parse(startReading.recordedAtIso) > 15000
       ) {
         try {
-          startReading = await gps.captureSingleReading(true);
+          startReading = await gps.acquireInitialFix({
+            highAccuracy: true,
+            targetAccuracyMeters: gpsPolicy.entrancePreferredMaxMeters,
+            settleWaitMs: 2000,
+          });
         } catch {
           setError(
-            'Waiting for your location. Move to an open outdoor area and try again.',
+            'Could not read your GPS position yet. Check your Location Readiness panel above and tap Get My Location outdoors.',
           );
           return;
         }
       }
 
+      const startAssessment = assessGpsReadingForOperation(
+        startReading,
+        'entrance_capture',
+        gpsPolicy,
+      );
+
       // Save or update starting place
       let savedPlace: LocationRow;
       if (startMode === 'existing') {
         const existing = locations.find((l) => l.id === startLocationId)!;
-        if (existing.latitude === null || existing.longitude === null) {
+        const shouldCaptureCoords =
+          existing.latitude === null || existing.longitude === null || replaceStartCoords;
+        if (shouldCaptureCoords) {
           savedPlace = await saveLocationAdmin(
             {
               id: existing.id,
@@ -664,9 +801,13 @@ export function AdminFieldSurveyRecorderPage() {
               collection_method: 'field_gps',
               coordinate_provenance: `Guided campus mapping start point (±${Math.round(
                 startReading.accuracyMeters,
-              )} m)`,
+              )} m, ${startAssessment.tier})`,
               verification_status: 'pending_review',
-              verification_notes: existing.verification_notes,
+              verification_notes: startAssessment.allowAutoVerification
+                ? existing.verification_notes
+                : `Captured with wide GPS uncertainty (±${Math.round(
+                    startReading.accuracyMeters,
+                  )} m) — review coordinates before publishing.`,
               publication_status:
                 existing.publication_status === 'published' ? 'published' : 'draft',
             },
@@ -696,7 +837,7 @@ export function AdminFieldSurveyRecorderPage() {
             department_id: academicOpt?.departmentId || startDepartmentId || null,
             parent_location_id: startParentBuildingId || null,
             name: resolvedName,
-            slug: `${slugify(resolvedName)}-${Date.now().toString(36).slice(-4)}`,
+            slug: buildUniqueLocationSlug(resolvedName),
             alt_names: [],
             description: null,
             latitude: startReading.latitude,
@@ -775,13 +916,20 @@ export function AdminFieldSurveyRecorderPage() {
         checkpoint_count: 1,
       });
 
+      const startConfirmed = {
+        latitude: startReading.latitude,
+        longitude: startReading.longitude,
+        label: savedPlace.name,
+        recordedAtIso: startReading.recordedAtIso,
+      };
+      setLastConfirmedPos(startConfirmed);
       setSession(created);
       sessionRef.current = created;
       setCheckpoints([firstCheckpoint]);
       setWalkNameInput(finalWalkName);
       setStartPhotoFile(null);
       setUnfinishedRecovery(null);
-      persistRecovery(created, [], 0, null);
+      persistRecovery(created, [], 0, null, startConfirmed);
 
       gps.startWatching(handleIncomingTrackReading, { highAccuracy: true });
       await wakeLock.requestWakeLock();
@@ -835,6 +983,7 @@ export function AdminFieldSurveyRecorderPage() {
     setMarkMode('new');
     setMarkSearch('');
     setMarkExistingLocationId('');
+    setReplaceMarkCoords(false);
     setMarkAcademicKey('');
     setMarkPlaceName('');
     setMarkFacultyId('');
@@ -867,15 +1016,19 @@ export function AdminFieldSurveyRecorderPage() {
       const sample = await gps.captureSingleReading(true);
       setMarkSamples((prev) => [...prev, sample]);
     } catch {
-      setError('Waiting for your location. Move to an open outdoor area and try again.');
+      setStatusNotice('Could not capture a tighter reading right now. Step away from building overhangs and tap Refresh GPS Position.');
     } finally {
       setMarkSamplingBusy(false);
     }
   };
 
   const markSummary = useMemo(
-    () => aggregateStationarySamples(markSamples),
-    [markSamples],
+    () =>
+      aggregateStationarySamples(markSamples, {
+        preferredMaxMeters: gpsPolicy.entrancePreferredMaxMeters,
+        cautionMaxMeters: gpsPolicy.entranceCautionMaxMeters,
+      }),
+    [markSamples, gpsPolicy],
   );
 
   const handleSavePlaceWhileWalking = async (event: FormEvent) => {
@@ -932,9 +1085,28 @@ export function AdminFieldSurveyRecorderPage() {
 
     try {
       let targetLocation: LocationRow;
+      const stopAssessment = assessGpsReadingForOperation(
+        {
+          latitude: pos.lat,
+          longitude: pos.lng,
+          accuracyMeters: pos.acc,
+          altitudeMeters: null,
+          speedMps: null,
+          headingDegrees: null,
+          recordedAtIso: pos.iso,
+        },
+        'entrance_capture',
+        gpsPolicy,
+      );
+      const canPublishDirectly = markSummary
+        ? markSummary.canPublishDirectly
+        : stopAssessment.allowAutoVerification;
+
       if (markMode === 'existing') {
         const existing = locations.find((l) => l.id === markExistingLocationId)!;
-        if (existing.latitude === null || existing.longitude === null) {
+        const shouldCaptureStopCoords =
+          existing.latitude === null || existing.longitude === null || replaceMarkCoords;
+        if (shouldCaptureStopCoords) {
           targetLocation = await saveLocationAdmin(
             {
               id: existing.id,
@@ -958,9 +1130,11 @@ export function AdminFieldSurveyRecorderPage() {
               public_contact: existing.public_contact,
               survey_accuracy_meters: pos.acc,
               collection_method: 'field_gps',
-              coordinate_provenance: `Guided walk stop capture (±${Math.round(pos.acc)} m)`,
+              coordinate_provenance: `Guided walk stop capture (±${Math.round(pos.acc)} m, ${stopAssessment.tier})`,
               verification_status: 'pending_review',
-              verification_notes: existing.verification_notes,
+              verification_notes: canPublishDirectly
+                ? existing.verification_notes
+                : `Approximate GPS capture (±${Math.round(pos.acc)} m) — verify pin on Review page before publishing.`,
               publication_status:
                 existing.publication_status === 'published' ? 'published' : 'draft',
             },
@@ -990,7 +1164,7 @@ export function AdminFieldSurveyRecorderPage() {
             department_id: academicOpt?.departmentId || markDepartmentId || null,
             parent_location_id: markParentBuildingId || null,
             name: resolvedName,
-            slug: `${slugify(resolvedName)}-${Date.now().toString(36).slice(-4)}`,
+            slug: buildUniqueLocationSlug(resolvedName),
             alt_names: [],
             description: null,
             latitude: pos.lat,
@@ -1003,9 +1177,11 @@ export function AdminFieldSurveyRecorderPage() {
             public_contact: null,
             survey_accuracy_meters: pos.acc,
             collection_method: 'field_gps',
-            coordinate_provenance: `Guided walk stop capture (±${Math.round(pos.acc)} m)`,
+            coordinate_provenance: `Guided walk stop capture (±${Math.round(pos.acc)} m, ${stopAssessment.tier})`,
             verification_status: 'pending_review',
-            verification_notes: 'Captured during guided campus mapping walk.',
+            verification_notes: canPublishDirectly
+              ? 'Captured during guided campus mapping walk.'
+              : `Approximate GPS capture (±${Math.round(pos.acc)} m) — verify pin on Review page before publishing.`,
             publication_status: 'draft',
           },
           user.id,
@@ -1052,13 +1228,26 @@ export function AdminFieldSurveyRecorderPage() {
 
       const nextCheckpoints = [...checkpoints, cp];
       setCheckpoints(nextCheckpoints);
+      const stopConfirmed = {
+        latitude: pos.lat,
+        longitude: pos.lng,
+        label: targetLocation.name,
+        recordedAtIso: pos.iso,
+      };
+      setLastConfirmedPos(stopConfirmed);
+      persistRecovery(session, pointsRef.current, distanceRef.current, null, stopConfirmed);
+
       await updateSurveySessionAdmin(session.id, {
         checkpoint_count: nextCheckpoints.length,
       });
 
       setMarkPlaceOpen(false);
       setStatusNotice(
-        `Saved "${targetLocation.name}" along your walk. Keep walking or tap Finish Mapping when done.`,
+        canPublishDirectly
+          ? `Saved "${targetLocation.name}" along your walk. Keep walking or tap Finish Mapping when done.`
+          : `Saved "${targetLocation.name}" as an approximate draft (±${Math.round(
+              pos.acc,
+            )} m). Review its pin before publishing.`,
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save this place.');
@@ -1190,7 +1379,7 @@ export function AdminFieldSurveyRecorderPage() {
         gap_count: points.filter((p) => p.isGapMarker).length,
       });
       setSession(updated);
-      clearSurveyRecoverySnapshot();
+      clearSurveyRecoverySnapshot(user?.id);
       navigate(`/admin-nav/field-mapping/review/${session.id}`);
     } catch (err) {
       setError(
@@ -1204,7 +1393,23 @@ export function AdminFieldSurveyRecorderPage() {
   };
 
   const mapMarkers: MapMarkerItem[] = useMemo(() => {
-    return checkpoints.map((cp) => ({
+    const existingLocMarkers: MapMarkerItem[] = locations
+      .filter((l) => l.latitude !== null && l.longitude !== null)
+      .map((l) => {
+        const cat = categories.find((c) => c.id === l.category_id);
+        return {
+          id: `loc-${l.id}`,
+          name: l.name,
+          subtitle: cat?.name,
+          latitude: Number(l.latitude),
+          longitude: Number(l.longitude),
+          isDraft: l.publication_status !== 'published',
+          categoryName: cat?.name,
+          categorySlug: cat?.slug,
+        };
+      });
+
+    const checkpointMarkers: MapMarkerItem[] = checkpoints.map((cp) => ({
       id: cp.id,
       name: cp.label,
       subtitle: cp.checkpoint_type,
@@ -1216,7 +1421,9 @@ export function AdminFieldSurveyRecorderPage() {
           ? 'junction'
           : 'checkpoint',
     }));
-  }, [checkpoints]);
+
+    return [...existingLocMarkers, ...checkpointMarkers];
+  }, [locations, categories, checkpoints]);
 
   const mapPolylines: MapPolylineItem[] = useMemo(() => {
     const eligible = points.filter((p) => !p.isExcluded);
@@ -1232,17 +1439,42 @@ export function AdminFieldSurveyRecorderPage() {
     ];
   }, [points]);
 
-  const gpsBadge = formatFriendlyGpsBadge(gps.currentReading?.accuracyMeters ?? null);
+  const gpsBadge = formatFriendlyGpsBadge(
+    gps.currentReading?.accuracyMeters ?? null,
+    gpsPolicy,
+  );
   const unsyncedCount = points.filter((p) => p.syncStatus !== 'synced').length;
+  const savedToDbCount = points.length - unsyncedCount;
+  const gapCount = points.filter((p) => p.isGapMarker).length;
+
+  const entranceGpsAssessment = useMemo(
+    () =>
+      assessGpsReadingForOperation(
+        gps.currentReading,
+        'entrance_capture',
+        gpsPolicy,
+      ),
+    [gps.currentReading, gpsPolicy],
+  );
+
+  const selectedStartExisting = useMemo(
+    () => locations.find((l) => l.id === startLocationId) ?? null,
+    [locations, startLocationId],
+  );
+
+  const selectedMarkExisting = useMemo(
+    () => locations.find((l) => l.id === markExistingLocationId) ?? null,
+    [locations, markExistingLocationId],
+  );
 
   const friendlyWalkState = useMemo(() => {
     if (!session) return 'Ready';
     if (syncing) return 'Synchronizing';
     if (!isOnline) return 'Offline — saving locally';
-    if (visibilityWarning) return 'Recording interrupted';
+    if (visibilityWarning) return 'Walk paused / check gap';
     if (session.session_status === 'paused') return 'Paused';
     if (session.session_status === 'recording') {
-      return gps.currentReading ? 'Recording' : 'Waiting for GPS';
+      return gps.currentReading ? 'Recording' : 'Checking GPS';
     }
     return 'Saved';
   }, [session, syncing, isOnline, visibilityWarning, gps.currentReading]);
@@ -1253,24 +1485,27 @@ export function AdminFieldSurveyRecorderPage() {
       subtitle={
         session
           ? 'Walk outdoors along campus paths and mark places along your way'
-          : 'Follow the simple steps below to map buildings and walking paths outdoors'
+          : 'Check your device readiness below, mark your starting building, and walk naturally'
       }
     >
       {/* Continue Unfinished Session Banner (when starting fresh) */}
       {!session && unfinishedRecovery ? (
-        <div className="mb-5 rounded-[var(--radius-card)] border border-[#ED2637]/40 bg-[#FDECEE] p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mb-5 rounded-[var(--radius-card)] border border-[#205A3E]/40 bg-[#E6EFE9] p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <p className="text-sm font-bold text-[#17231E]">
               Continue Your Mapping Session: {unfinishedRecovery.surveyName}
             </p>
             <p className="text-xs text-[#43554D] mt-0.5">
               {Math.round(unfinishedRecovery.recordedDistanceMeters)} m walked · saved safely on this phone.
+              {unfinishedRecovery.lastConfirmedPosition
+                ? ` Last confirmed: ${unfinishedRecovery.lastConfirmedPosition.label}.`
+                : ''}
             </p>
           </div>
           <div className="flex flex-wrap gap-2 shrink-0">
             <Link
               to={`/admin-nav/field-mapping/session/${unfinishedRecovery.sessionId}`}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3.5 text-xs font-semibold text-white"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3.5 text-xs font-semibold text-white"
             >
               <Play className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Resume Walk</span>
@@ -1278,10 +1513,10 @@ export function AdminFieldSurveyRecorderPage() {
             <button
               type="button"
               onClick={() => {
-                clearSurveyRecoverySnapshot();
+                clearSurveyRecoverySnapshot(user?.id);
                 setUnfinishedRecovery(null);
               }}
-              className="min-h-[40px] rounded-[var(--radius-control)] border border-[#ED2637]/40 bg-white px-3 text-xs font-semibold text-[#ED2637] cursor-pointer"
+              className="min-h-[44px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs font-semibold text-[#17231E] cursor-pointer"
             >
               Discard
             </button>
@@ -1300,14 +1535,14 @@ export function AdminFieldSurveyRecorderPage() {
               type="button"
               disabled={retryingPhoto}
               onClick={() => void handleRetryPendingPhoto()}
-              className="min-h-[36px] rounded-[var(--radius-control)] bg-[#205A3E] px-3 font-semibold text-white cursor-pointer"
+              className="min-h-[44px] rounded-[var(--radius-control)] bg-[#205A3E] px-3 font-semibold text-white cursor-pointer"
             >
               {retryingPhoto ? 'Uploading...' : 'Retry Photo'}
             </button>
             <button
               type="button"
               onClick={() => setPendingRetryPhoto(null)}
-              className="min-h-[36px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 font-medium text-[#43554D] cursor-pointer"
+              className="min-h-[44px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 font-medium text-[#43554D] cursor-pointer"
             >
               Skip
             </button>
@@ -1315,19 +1550,88 @@ export function AdminFieldSurveyRecorderPage() {
         </div>
       ) : null}
 
-      {gps.error ? (
+      {/* Calm, actionable GPS Status Card when a hard GPS failure or soft pause occurs */}
+      {gps.error || gps.softWarning ? (
         <div
-          role="alert"
-          className="mb-4 rounded-[var(--radius-control)] border border-[#ED2637]/40 bg-[#FDECEE] p-3 text-xs text-[#ED2637]"
+          role="status"
+          className="mb-4 rounded-[var(--radius-control)] border border-[#C3D2C8] bg-[#FFFBEB] p-3.5 text-xs text-[#17231E] space-y-2"
         >
-          Waiting for your location. Move to an open outdoor area and try again. ({gps.error.message})
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-[#B45309] shrink-0 mt-0.5" aria-hidden="true" />
+              <div>
+                <p className="font-semibold">
+                  {gps.error ? gps.error.message : gps.softWarning}
+                </p>
+                <p className="mt-0.5 text-[#43554D]">
+                  {gps.error?.code === 'permission_denied'
+                    ? 'Android Chrome: Site Settings > Location > Allow + Precise. iPhone Safari: Settings > Privacy & Security > Location Services > Safari Websites > Precise Location ON.'
+                    : 'Your walk progress remains safely saved on this device. Step into clear open sky and tap Retry GPS.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleGetMyLocation()}
+              className="min-h-[44px] shrink-0 rounded-[var(--radius-control)] bg-[#205A3E] px-3.5 text-xs font-semibold text-white cursor-pointer"
+            >
+              Retry GPS
+            </button>
+          </div>
         </div>
       ) : null}
 
+      {/* Background / Interruption Recovery Panel */}
       {visibilityWarning ? (
-        <div className="mb-4 flex items-start gap-2 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637]">
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-          <span>{visibilityWarning}</span>
+        <div className="mb-4 rounded-[var(--radius-control)] border border-[#B45309]/40 bg-[#FEF3C7] p-3.5 text-xs text-[#17231E] space-y-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="h-4 w-4 text-[#B45309] shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold">{visibilityWarning}</p>
+              {lastConfirmedPos ? (
+                <p className="text-[#43554D]">
+                  Last confirmed point: <strong>{lastConfirmedPos.label}</strong> (
+                  {lastConfirmedPos.latitude.toFixed(5)}, {lastConfirmedPos.longitude.toFixed(5)})
+                </p>
+              ) : null}
+            </div>
+          </div>
+          {session ? (
+            <div className="flex flex-wrap gap-2 pt-1">
+              {session.session_status !== 'recording' ? (
+                <button
+                  type="button"
+                  onClick={() => void handleResumeRecording()}
+                  className="min-h-[40px] rounded-[var(--radius-control)] bg-[#205A3E] px-3 font-semibold text-white cursor-pointer"
+                >
+                  Resume Mapping
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setVisibilityWarning(null)}
+                  className="min-h-[40px] rounded-[var(--radius-control)] bg-[#205A3E] px-3 font-semibold text-white cursor-pointer"
+                >
+                  Keep Walking Here
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void handlePauseRecording()}
+                className="min-h-[40px] rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 font-semibold text-[#17231E] cursor-pointer"
+              >
+                Finish Later
+              </button>
+              <button
+                type="button"
+                disabled={finishing}
+                onClick={() => void handleFinishMapping()}
+                className="min-h-[40px] rounded-[var(--radius-control)] border border-[#ED2637]/40 bg-white px-3 font-semibold text-[#ED2637] cursor-pointer"
+              >
+                Finish &amp; Review Missing Sections
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -1348,14 +1652,16 @@ export function AdminFieldSurveyRecorderPage() {
       ) : null}
 
       {!session ? (
-        /* ================= PRE-WALK: STAGE 1 (PREPARE) & STAGE 2 (MARK STARTING PLACE) ================= */
+        /* ================= PRE-WALK: STAGE 1 (DEVICE READINESS CHECK) & STAGE 2 (MARK STARTING PLACE) ================= */
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="lg:col-span-7 space-y-5">
-            {/* Stage 1: Prepare */}
-            <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)] space-y-3">
+            {/* Stage 1: Device Readiness Check */}
+            <section className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-5 shadow-[var(--shadow-card)] space-y-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="text-xs font-semibold text-[#39865F]">Step 1 · Prepare</p>
+                  <p className="text-xs font-semibold text-[#39865F]">
+                    Step 1 · Device Readiness Check
+                  </p>
                   <h2 className="text-lg font-bold text-[#17231E]">
                     Ready to map the campus?
                   </h2>
@@ -1366,15 +1672,85 @@ export function AdminFieldSurveyRecorderPage() {
                   className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#205A3E] bg-[#E6EFE9] px-4 py-2 text-xs font-semibold text-[#205A3E] hover:bg-[#DCEAE1] cursor-pointer"
                 >
                   <Compass className="h-4 w-4" aria-hidden="true" />
-                  <span>Get My Location</span>
+                  <span>
+                    {gps.acquisitionPhase === 'getting_location' ||
+                    gps.acquisitionPhase === 'improving_accuracy'
+                      ? 'Checking GPS...'
+                      : 'Get My Location'}
+                  </span>
                 </button>
               </div>
 
               <p className="text-xs text-[#43554D] leading-relaxed">
-                Stand outdoors near your starting building where the sky is clear. Keep your phone screen awake while walking.
+                Stand outdoors near your starting building where the sky is clear.{' '}
+                {gps.acquisitionPhase === 'improving_accuracy'
+                  ? 'Improving location accuracy — hold still for 1–2 seconds.'
+                  : entranceGpsAssessment.guidance}
               </p>
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              {/* Readiness Checklist Grid */}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+                <div className="rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] px-3 py-2">
+                  <p className="font-semibold text-[#17231E]">Location Permission</p>
+                  <p className="text-[#43554D] mt-0.5">
+                    {gps.browserPermissionState === 'denied' || gps.permissionStatus === 'denied'
+                      ? 'Blocked — enable Precise Location in browser settings'
+                      : gps.browserPermissionState === 'granted' || gps.permissionStatus === 'granted'
+                        ? 'Allowed · Precise location recommended'
+                        : 'Ready — browser will ask when you tap Get My Location'}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] px-3 py-2">
+                  <p className="font-semibold text-[#17231E]">GPS Signal Quality</p>
+                  <p className="text-[#43554D] mt-0.5">
+                    {gps.currentReading
+                      ? `${gpsBadge.label} · ${entranceGpsAssessment.message}`
+                      : 'Tap Get My Location outdoors to lock signal'}
+                  </p>
+                </div>
+
+                <div className="rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] px-3 py-2">
+                  <p className="font-semibold text-[#17231E]">Compass &amp; Camera</p>
+                  <div className="mt-0.5 flex items-center justify-between gap-2 text-[#43554D]">
+                    <span>
+                      {compass.headingDegrees !== null
+                        ? `Compass active (${Math.round(compass.headingDegrees)}°)`
+                        : compass.permissionState === 'prompt'
+                          ? 'Tap Enable for compass'
+                          : 'GPS travel course ready'}{' '}
+                      · Camera ready
+                    </span>
+                    {compass.permissionState === 'prompt' ? (
+                      <button
+                        type="button"
+                        onClick={() => void compass.requestCompassPermission()}
+                        className="rounded bg-[#205A3E] px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        Enable
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-[#DCE5DF] bg-[#F8FAF9] px-3 py-2">
+                  <p className="font-semibold text-[#17231E]">Internet &amp; Phone Backup</p>
+                  <p className="text-[#43554D] mt-0.5">
+                    {isOnline
+                      ? 'Connected · syncs automatically as you walk'
+                      : 'Offline — walk saves safely on this phone'}
+                  </p>
+                </div>
+              </div>
+
+              {typeof navigator !== 'undefined' &&
+              !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ? (
+                <p className="rounded-md border border-[#DCE5DF] bg-[#F3F7F4] px-3 py-2 text-[11px] text-[#43554D]">
+                  Desktop browser note: laptop Wi-Fi locations are less accurate than phone GPS outdoors. Use a smartphone for field walks.
+                </p>
+              ) : null}
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <span
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold ${gpsBadge.className}`}
                 >
@@ -1386,7 +1762,7 @@ export function AdminFieldSurveyRecorderPage() {
                   className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium ${
                     isOnline
                       ? 'border-[#39865F]/30 bg-[#E6EFE9] text-[#205A3E]'
-                      : 'border-[#ED2637]/40 bg-[#FDECEE] text-[#ED2637]'
+                      : 'border-[#B45309]/40 bg-[#FEF3C7] text-[#92400E]'
                   }`}
                 >
                   {isOnline ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
@@ -1486,6 +1862,21 @@ export function AdminFieldSurveyRecorderPage() {
                       ))}
                     </select>
                   </div>
+                  {selectedStartExisting &&
+                  selectedStartExisting.latitude !== null &&
+                  selectedStartExisting.longitude !== null ? (
+                    <label className="flex items-start gap-2 rounded-md border border-[#DCE5DF] bg-[#F8FAF9] p-2.5 text-xs text-[#17231E] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={replaceStartCoords}
+                        onChange={(e) => setReplaceStartCoords(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 accent-[#205A3E]"
+                      />
+                      <span>
+                        Update existing coordinates with my current GPS position (leave unchecked to keep its saved entrance position)
+                      </span>
+                    </label>
+                  ) : null}
                 </div>
               ) : startMode === 'academic' ? (
                 <div className="space-y-3">
@@ -1665,10 +2056,51 @@ export function AdminFieldSurveyRecorderPage() {
             </form>
           </div>
 
-          <div className="lg:col-span-5">
+          <div className="lg:col-span-5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#DCE5DF] bg-white px-3 py-2 text-xs">
+              <span className="font-semibold text-[#17231E]">Field Map View:</span>
+              <div className="flex flex-wrap gap-1">
+                {(
+                  [
+                    { id: 'leaflet_osm', label: 'Standard', google: false },
+                    { id: 'campus_only', label: 'Campus Only', google: false },
+                    { id: 'google_satellite', label: 'Satellite', google: true },
+                    { id: 'google_hybrid', label: 'Hybrid', google: true },
+                  ] as const
+                ).map((opt) => {
+                  const available = !opt.google || APP_ENV_CONFIG.googleMaps.isConfigured;
+                  const active = fieldMapMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!available}
+                      aria-pressed={active}
+                      onClick={() => setFieldMapMode(opt.id)}
+                      title={
+                        available
+                          ? `Switch map view to ${opt.label}`
+                          : `${opt.label} requires optional Google Maps API key`
+                      }
+                      className={`rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'border-[#205A3E] bg-[#205A3E] text-white'
+                          : available
+                            ? 'border-[#DCE5DF] bg-[#F3F7F4] text-[#17231E] hover:bg-[#E6EFE9] cursor-pointer'
+                            : 'border-[#DCE5DF] bg-[#F3F7F4]/60 text-[#61736B] opacity-55 cursor-not-allowed'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
             <CampusMapProviderCanvas
               verifiedCenter={verifiedCenter}
               defaultZoom={16}
+              providerMode={fieldMapMode}
+              onProviderModeChange={setFieldMapMode}
               markers={locations
                 .filter((l) => l.latitude !== null && l.longitude !== null)
                 .map((l) => ({
@@ -1689,13 +2121,116 @@ export function AdminFieldSurveyRecorderPage() {
                   : null
               }
               onCenterOnUser={() => void handleGetMyLocation()}
-              heightClassName="h-[360px] sm:h-[520px]"
+              heightClassName="h-[360px] sm:h-[500px]"
             />
           </div>
         </div>
       ) : (
         /* ================= STAGE 3: SIMPLE WALKING SCREEN ================= */
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div
+          className={
+            fieldFullScreen
+              ? 'fixed inset-0 z-40 flex flex-col bg-[#F3F7F4]'
+              : 'grid grid-cols-1 gap-5 lg:grid-cols-12'
+          }
+        >
+          {fieldFullScreen ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE5DF] bg-white px-3 py-2.5 shadow-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-[#39865F]/40 bg-[#E6EFE9] px-2.5 py-1 text-xs font-bold text-[#205A3E]">
+                    <span className="h-2 w-2 rounded-full bg-[#ED2637]" aria-hidden="true" />
+                    <span>{friendlyWalkState}</span>
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold ${gpsBadge.className}`}
+                  >
+                    <span>{gpsBadge.label}</span>
+                  </span>
+                  <span className="text-xs font-semibold text-[#17231E] tabular-nums">
+                    {Math.round(recordedDistance)} m · {checkpoints.length} places
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setFieldFullScreen(false)}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#C3D2C8] bg-white px-3 text-xs font-semibold text-[#17231E] cursor-pointer"
+                >
+                  <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Exit Full-Screen</span>
+                </button>
+              </div>
+
+              <div className="relative flex-1 min-h-0">
+                <CampusMapProviderCanvas
+                  verifiedCenter={verifiedCenter}
+                  defaultZoom={17}
+                  providerMode={fieldMapMode}
+                  onProviderModeChange={setFieldMapMode}
+                  markers={mapMarkers}
+                  polylines={mapPolylines}
+                  userLocation={
+                    gps.currentReading
+                      ? {
+                          latitude: gps.currentReading.latitude,
+                          longitude: gps.currentReading.longitude,
+                          accuracyMeters: gps.currentReading.accuracyMeters,
+                          headingDegrees: gps.currentReading.headingDegrees,
+                        }
+                      : null
+                  }
+                  onCenterOnUser={() => void gps.captureSingleReading(true)}
+                  heightClassName="h-full min-h-[320px]"
+                  controlsBottomOffsetClassName="bottom-4"
+                />
+              </div>
+
+              <div className="border-t border-[#DCE5DF] bg-white p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] space-y-2 shadow-[0_-6px_24px_rgba(23,35,30,0.12)]">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={openMarkPlaceSheet}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[var(--radius-control)] bg-[#205A3E] px-4 text-sm font-bold text-white cursor-pointer"
+                  >
+                    <Plus className="h-4 w-4" aria-hidden="true" />
+                    <span>Mark This Place</span>
+                  </button>
+
+                  {session.session_status === 'recording' ? (
+                    <button
+                      type="button"
+                      onClick={() => void handlePauseRecording()}
+                      className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-[#17231E] bg-[#17231E] px-4 text-sm font-semibold text-white cursor-pointer"
+                    >
+                      <Pause className="h-4 w-4" aria-hidden="true" />
+                      <span>Pause Mapping</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleResumeRecording()}
+                      className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-[#205A3E] bg-[#E6EFE9] px-4 text-sm font-semibold text-[#205A3E] cursor-pointer"
+                    >
+                      <Play className="h-4 w-4" aria-hidden="true" />
+                      <span>Resume Mapping</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={finishing}
+                    onClick={() => void handleFinishMapping()}
+                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#ED2637] px-4 text-sm font-semibold text-white cursor-pointer"
+                  >
+                    <Square className="h-4 w-4" aria-hidden="true" />
+                    <span>{finishing ? 'Preparing...' : 'Finish Mapping'}</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
           {/* Top / Left Live Controls */}
           <div className="lg:col-span-5 space-y-4">
             {/* Simple Status Card */}
@@ -1706,11 +2241,24 @@ export function AdminFieldSurveyRecorderPage() {
                   <span>{friendlyWalkState}</span>
                 </span>
 
-                <span
-                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold ${gpsBadge.className}`}
-                >
-                  <span>{gpsBadge.label}</span>
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-semibold ${gpsBadge.className}`}
+                  >
+                    <span>{gpsBadge.label}</span>
+                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => setFieldFullScreen(true)}
+                    aria-label="Open Full-Screen Field Mode"
+                    title="Full-Screen Field Mode"
+                    className="inline-flex min-h-[30px] items-center gap-1 rounded-md border border-[#C3D2C8] bg-white px-2 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4] cursor-pointer"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Full-Screen</span>
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3 text-center">
@@ -1869,11 +2417,21 @@ export function AdminFieldSurveyRecorderPage() {
                           <p>
                             Position:{' '}
                             {gps.currentReading
-                              ? `${gps.currentReading.latitude.toFixed(6)}, ${gps.currentReading.longitude.toFixed(6)}`
-                              : 'Waiting for GPS'}
+                              ? `${gps.currentReading.latitude.toFixed(6)}, ${gps.currentReading.longitude.toFixed(6)} (±${Math.round(gps.currentReading.accuracyMeters)} m)`
+                              : 'Checking GPS'}
                           </p>
-                          <p>Recorded track points: {points.length}</p>
-                          <p>Waiting to sync: {unsyncedCount}</p>
+                          <p>
+                            Recorded: {points.length} · Waiting to sync (local): {unsyncedCount} · Saved to DB: {savedToDbCount}
+                          </p>
+                          <p>
+                            Gaps detected: {gapCount} · Sensor phase: {gps.acquisitionPhase}
+                          </p>
+                          {lastConfirmedPos ? (
+                            <p>
+                              Last confirmed: {lastConfirmedPos.label} ({lastConfirmedPos.latitude.toFixed(5)},{' '}
+                              {lastConfirmedPos.longitude.toFixed(5)})
+                            </p>
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
@@ -1885,6 +2443,9 @@ export function AdminFieldSurveyRecorderPage() {
             <DigitalCompassCard
               compact
               gpsCourseDegrees={gps.currentReading?.headingDegrees ?? null}
+              followHeading={followHeading}
+              onToggleFollowHeading={() => setFollowHeading((f) => !f)}
+              onResetNorth={() => setFollowHeading(false)}
             />
 
             {/* Captured Places List */}
@@ -1917,10 +2478,59 @@ export function AdminFieldSurveyRecorderPage() {
           </div>
 
           {/* Live Map */}
-          <div className="lg:col-span-7">
+          <div className="lg:col-span-7 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white px-3.5 py-2.5 text-xs">
+              <div>
+                <span className="font-semibold text-[#17231E]">Field Map View</span>
+                <p className="text-[11px] text-[#61736B]">
+                  Imagery helps orient outdoors; saved coordinates always come from your device GPS.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Quick field map layers">
+                {(
+                  [
+                    { id: 'leaflet_osm', label: 'Standard', google: false },
+                    { id: 'campus_only', label: 'Campus Only', google: false },
+                    { id: 'google_roadmap', label: 'Roadmap', google: true },
+                    { id: 'google_satellite', label: 'Satellite', google: true },
+                    { id: 'google_hybrid', label: 'Hybrid', google: true },
+                    { id: 'google_terrain', label: 'Terrain', google: true },
+                  ] as const
+                ).map((opt) => {
+                  const available = !opt.google || APP_ENV_CONFIG.googleMaps.isConfigured;
+                  const active = fieldMapMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!available}
+                      aria-pressed={active}
+                      onClick={() => setFieldMapMode(opt.id)}
+                      title={
+                        available
+                          ? `Switch map view to ${opt.label}`
+                          : `${opt.label} requires optional Google Maps API key`
+                      }
+                      className={`min-h-[34px] rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'border-[#205A3E] bg-[#205A3E] text-white'
+                          : available
+                            ? 'border-[#DCE5DF] bg-[#F3F7F4] text-[#17231E] hover:bg-[#E6EFE9] cursor-pointer'
+                            : 'border-[#DCE5DF] bg-[#F3F7F4]/60 text-[#61736B] opacity-55 cursor-not-allowed'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <CampusMapProviderCanvas
               verifiedCenter={verifiedCenter}
               defaultZoom={17}
+              providerMode={fieldMapMode}
+              onProviderModeChange={setFieldMapMode}
               markers={mapMarkers}
               polylines={mapPolylines}
               userLocation={
@@ -1933,10 +2543,14 @@ export function AdminFieldSurveyRecorderPage() {
                     }
                   : null
               }
+              followHeading={followHeading}
+              onToggleFollowHeading={() => setFollowHeading((f) => !f)}
               onCenterOnUser={() => void gps.captureSingleReading(true)}
               heightClassName="h-[380px] sm:h-[520px] lg:h-[600px]"
             />
           </div>
+            </>
+          )}
         </div>
       )}
 
@@ -1969,20 +2583,30 @@ export function AdminFieldSurveyRecorderPage() {
               </button>
             </div>
 
-            {/* GPS status strip */}
+            {/* GPS status & multi-sample summary strip */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3 text-xs">
-              <span>
-                {markSummary
-                  ? `GPS captured (±${Math.round(markSummary.representativeAccuracyMeters)} m)`
-                  : gps.currentReading
-                    ? `Using current GPS (±${Math.round(gps.currentReading.accuracyMeters)} m)`
-                    : 'Waiting for your location outdoors...'}
-              </span>
+              <div className="space-y-0.5">
+                <p className="font-semibold text-[#17231E]">
+                  {markSummary
+                    ? markSummary.statusMessage
+                    : gps.currentReading
+                      ? `Using current GPS (±${Math.round(gps.currentReading.accuracyMeters)} m)`
+                      : 'Waiting for your location outdoors...'}
+                </p>
+                {markSummary ? (
+                  <p className="text-[11px] text-[#43554D]">
+                    {markSummary.sampleCount} sample(s) · spread {Math.round(markSummary.spreadMeters)} m
+                    {markSummary.rejectedOutlierCount > 0
+                      ? ` · ${markSummary.rejectedOutlierCount} outlier skipped`
+                      : ''}
+                  </p>
+                ) : null}
+              </div>
               <button
                 type="button"
                 disabled={markSamplingBusy}
                 onClick={() => void handleRefreshStopGps()}
-                className="inline-flex min-h-[36px] items-center gap-1 rounded-[var(--radius-control)] bg-[#205A3E] px-3 py-1.5 font-semibold text-white cursor-pointer"
+                className="inline-flex min-h-[44px] items-center gap-1 rounded-[var(--radius-control)] bg-[#205A3E] px-3 py-1.5 font-semibold text-white cursor-pointer"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${markSamplingBusy ? 'animate-spin' : ''}`}
@@ -2050,6 +2674,21 @@ export function AdminFieldSurveyRecorderPage() {
                     </option>
                   ))}
                 </select>
+                {selectedMarkExisting &&
+                selectedMarkExisting.latitude !== null &&
+                selectedMarkExisting.longitude !== null ? (
+                  <label className="flex items-start gap-2 rounded-md border border-[#DCE5DF] bg-[#F8FAF9] p-2.5 text-xs text-[#17231E] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={replaceMarkCoords}
+                      onChange={(e) => setReplaceMarkCoords(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#205A3E]"
+                    />
+                    <span>
+                      Update this place&apos;s saved coordinates with my current GPS position
+                    </span>
+                  </label>
+                ) : null}
               </div>
             ) : markMode === 'academic' ? (
               <div className="space-y-3">
@@ -2184,7 +2823,11 @@ export function AdminFieldSurveyRecorderPage() {
                 disabled={savingStopPlace}
                 className="min-h-[44px] flex-1 sm:flex-initial rounded-[var(--radius-control)] bg-[#205A3E] px-5 text-xs font-semibold text-white hover:bg-[#184730] disabled:opacity-50 cursor-pointer"
               >
-                {savingStopPlace ? 'Saving Place...' : 'Save Place & Continue Walking'}
+                {savingStopPlace
+                  ? 'Saving Place...'
+                  : markSummary && !markSummary.canPublishDirectly
+                    ? 'Save Approximate Draft (Needs Review)'
+                    : 'Save Place & Continue Walking'}
               </button>
             </div>
           </form>

@@ -1,22 +1,3 @@
-export interface ResolvedEnvConfig {
-  appName: string;
-  appEnv: string;
-  supabase: {
-    url: string;
-    publishableKey: string;
-    usingLegacyAnonKeyFallback: boolean;
-    keyConflictWarning: string | null;
-    hasValidUrl: boolean;
-    hasValidKey: boolean;
-    isConfigured: boolean;
-    hostLabel: string | null;
-  };
-  googleMaps: {
-    apiKey: string;
-    isConfigured: boolean;
-  };
-}
-
 export type EnvRecord = Record<string, string | boolean | undefined>;
 
 function readTrimmed(env: EnvRecord, key: string): string {
@@ -48,10 +29,11 @@ export function isValidPublicBrowserKey(value: string): boolean {
 }
 
 export function isValidGoogleMapsApiKey(value: string): boolean {
-  if (!value) return false;
+  if (!value || /\s/.test(value)) return false;
   const lower = value.toLowerCase();
   if (
     lower.includes('your-google-maps') ||
+    lower.includes('your_google_maps') ||
     lower.includes('my_google_maps') ||
     lower.includes('placeholder')
   ) {
@@ -68,7 +50,31 @@ function extractHostLabel(url: string): string | null {
   }
 }
 
+declare const __UAT_OPTIONAL_GMAPS_KEY__: string | undefined;
+
 const OPTIONAL_GMAPS_ENV_KEY = ['VITE', 'GOOGLE', 'MAPS', 'API', 'KEY'].join('_');
+const OPTIONAL_GMAPS_MAP_ID_KEY = ['VITE', 'GOOGLE', 'MAPS', 'MAP', 'ID'].join('_');
+
+export interface ResolvedEnvConfig {
+  appName: string;
+  appEnv: string;
+  supabase: {
+    url: string;
+    publishableKey: string;
+    usingLegacyAnonKeyFallback: boolean;
+    keyConflictWarning: string | null;
+    hasValidUrl: boolean;
+    hasValidKey: boolean;
+    isConfigured: boolean;
+    hostLabel: string | null;
+  };
+  googleMaps: {
+    apiKey: string;
+    mapId: string;
+    hasRawKey: boolean;
+    isConfigured: boolean;
+  };
+}
 
 /**
  * Resolves frontend public runtime environment configuration.
@@ -106,8 +112,16 @@ export function resolveEnvConfig(
   const hasValidUrl = isValidSupabaseUrl(supabaseUrl);
   const hasValidKey = isValidPublicBrowserKey(effectiveKey);
 
-  const rawGoogleKey = readTrimmed(env, OPTIONAL_GMAPS_ENV_KEY);
+  const isDefaultRuntimeEnv = env === (import.meta.env as unknown as EnvRecord);
+  const injectedOptionalKey =
+    isDefaultRuntimeEnv && typeof __UAT_OPTIONAL_GMAPS_KEY__ === 'string'
+      ? __UAT_OPTIONAL_GMAPS_KEY__.trim()
+      : '';
+
+  const rawGoogleKey =
+    readTrimmed(env, OPTIONAL_GMAPS_ENV_KEY) || injectedOptionalKey;
   const hasValidGoogleKey = isValidGoogleMapsApiKey(rawGoogleKey);
+  const rawMapId = readTrimmed(env, OPTIONAL_GMAPS_MAP_ID_KEY);
 
   return {
     appName,
@@ -124,6 +138,8 @@ export function resolveEnvConfig(
     },
     googleMaps: {
       apiKey: hasValidGoogleKey ? rawGoogleKey : '',
+      mapId: rawMapId || 'DEMO_MAP_ID',
+      hasRawKey: rawGoogleKey.length > 0,
       isConfigured: hasValidGoogleKey,
     },
   };

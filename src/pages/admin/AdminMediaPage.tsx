@@ -17,6 +17,7 @@ import {
   validateQuickPhotoSelection,
 } from '../../components/media/PhotoPickerField';
 import { Button } from '../../components/ui/Button';
+import { ErrorAlert } from '../../components/ui/ErrorAlert';
 import { CAMPUS_PHOTO_ASSETS, UNIVERSITY_CREST_CONFIG } from '../../config/campusMedia';
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import { useSiteMediaOptional } from '../../context/SiteMediaContext';
@@ -154,7 +155,7 @@ export function AdminMediaPage() {
   const [siteAssets, setSiteAssets] = useState<SiteMediaAssetWithPreview[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   // Location photo filters & form
@@ -376,16 +377,27 @@ export function AdminMediaPage() {
           uploadedBy: user.id,
         });
 
+        setSiteFile(null);
+        setEditingAssetId(saved.id);
+
         if (publishImmediately && canPublish) {
-          await publishSiteMediaAssetAdmin(saved);
-          setNotice(`Uploaded and published "${siteTitle}" to the public website.`);
+          try {
+            await publishSiteMediaAssetAdmin(saved);
+            setNotice(`Uploaded and published "${siteTitle}" to the public website.`);
+          } catch (pubErr) {
+            await loadMedia();
+            const pubMsg =
+              pubErr instanceof Error ? pubErr.message : 'Publishing step failed.';
+            setError(
+              `Image saved as a draft, but publishing to the public website failed: ${pubMsg}`,
+            );
+            return;
+          }
         } else {
           setNotice(
             'Image saved as a draft. Press Publish when you are ready to show it on the public site.',
           );
         }
-        setSiteFile(null);
-        setEditingAssetId(saved.id);
       } else if (editingAssetId) {
         await updateSiteMediaMetadataAdmin({
           id: editingAssetId,
@@ -406,11 +418,7 @@ export function AdminMediaPage() {
       await loadMedia();
       await refreshSiteMedia();
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not save website image. Any existing published image was left unchanged.',
-      );
+      setError(err);
     } finally {
       setUploading(false);
     }
@@ -563,19 +571,7 @@ export function AdminMediaPage() {
       </div>
 
       {error ? (
-        <div
-          role="alert"
-          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[#ED2637]/30 bg-[#FDECEE] p-3 text-xs text-[#ED2637]"
-        >
-          <span>{error}</span>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            className="font-semibold underline cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
+        <ErrorAlert error={error} onDismiss={() => setError(null)} className="mb-4" />
       ) : null}
 
       {notice ? (

@@ -1,6 +1,7 @@
 import { lineStringGeoJsonFromCoords, type LatLngPoint } from '../geospatial/geometry';
 import type { EvaluatedTrackPoint } from '../geospatial/gpsQuality';
 import { getSupabaseClient } from '../supabase/client';
+import { mapSupabaseError } from '../supabase/errorMapper';
 import type {
   CheckpointType,
   Database,
@@ -25,7 +26,10 @@ export type MapRevisionRow = Database['public']['Tables']['map_revisions']['Row'
 function requireClient() {
   const client = getSupabaseClient();
   if (!client) {
-    throw new Error('Supabase is not configured.');
+    throw mapSupabaseError(
+      new Error('Supabase is not configured.'),
+      'connect to Supabase',
+    );
   }
   return client;
 }
@@ -52,7 +56,7 @@ export async function createSurveySessionAdmin(params: {
     .select('*')
     .single();
 
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'start survey session');
   return data;
 }
 
@@ -78,7 +82,7 @@ export async function updateSurveySessionAdmin(
     .select('*')
     .single();
 
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'update survey session');
   return data;
 }
 
@@ -114,7 +118,7 @@ export async function syncTrackPointsBatchAdmin(
     .upsert(rows, { onConflict: 'session_id,client_point_id' })
     .select('*');
 
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'sync walking track points');
   return data ?? [];
 }
 
@@ -131,7 +135,7 @@ export async function toggleTrackPointExclusionAdmin(
       flag_reason: flagReason ?? (isExcluded ? 'excluded_in_review' : null),
     })
     .eq('id', pointId);
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'update track point exclusion');
 }
 
 export async function createSurveyCheckpointAdmin(params: {
@@ -168,7 +172,7 @@ export async function createSurveyCheckpointAdmin(params: {
     .select('*')
     .single();
 
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'save survey checkpoint');
   return data;
 }
 
@@ -210,7 +214,7 @@ export async function createOrUpdateSurveySegmentAdmin(params: {
       .eq('id', params.id)
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'update walking segment');
     return data;
   }
 
@@ -219,7 +223,7 @@ export async function createOrUpdateSurveySegmentAdmin(params: {
     .insert(payload)
     .select('*')
     .single();
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'save walking segment');
   return data;
 }
 
@@ -229,7 +233,7 @@ export async function fetchSurveySessionsAdmin(): Promise<SurveySessionRow[]> {
     .from('survey_sessions')
     .select('*')
     .order('updated_at', { ascending: false });
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'load field survey sessions');
   return data ?? [];
 }
 
@@ -259,10 +263,9 @@ export async function fetchSurveySessionDetailAdmin(sessionId: string): Promise<
       .order('created_at', { ascending: true }),
   ]);
 
-  if (sessionRes.error) throw new Error(sessionRes.error.message);
-  if (pointsRes.error) throw new Error(pointsRes.error.message);
-  if (checkpointsRes.error) throw new Error(checkpointsRes.error.message);
-  if (segmentsRes.error) throw new Error(segmentsRes.error.message);
+  const firstError =
+    sessionRes.error || pointsRes.error || checkpointsRes.error || segmentsRes.error;
+  if (firstError) throw mapSupabaseError(firstError, 'load survey session details');
 
   return {
     session: sessionRes.data ?? null,
@@ -286,10 +289,9 @@ export async function fetchNavigationGraphAdmin(): Promise<{
     supabase.from('map_revisions').select('*').order('published_at', { ascending: false }).limit(20),
   ]);
 
-  if (nodesRes.error) throw new Error(nodesRes.error.message);
-  if (edgesRes.error) throw new Error(edgesRes.error.message);
-  if (closuresRes.error) throw new Error(closuresRes.error.message);
-  if (revisionsRes.error) throw new Error(revisionsRes.error.message);
+  const firstError =
+    nodesRes.error || edgesRes.error || closuresRes.error || revisionsRes.error;
+  if (firstError) throw mapSupabaseError(firstError, 'load navigation graph');
 
   return {
     nodes: nodesRes.data ?? [],
@@ -332,21 +334,23 @@ export async function saveNavigationNodeAdmin(params: {
 
   let targetId = params.id;
   if (!targetId && params.sourceCheckpointId) {
-    const { data: existingCpNode } = await supabase
+    const { data: existingCpNode, error: cpLookupErr } = await supabase
       .from('navigation_nodes')
       .select('id')
       .eq('source_checkpoint_id', params.sourceCheckpointId)
       .maybeSingle();
+    if (cpLookupErr) throw mapSupabaseError(cpLookupErr, 'lookup checkpoint node');
     if (existingCpNode?.id) {
       targetId = existingCpNode.id;
     }
   }
   if (!targetId && params.entranceId) {
-    const { data: existingEntranceNode } = await supabase
+    const { data: existingEntranceNode, error: entLookupErr } = await supabase
       .from('navigation_nodes')
       .select('id')
       .eq('entrance_id', params.entranceId)
       .maybeSingle();
+    if (entLookupErr) throw mapSupabaseError(entLookupErr, 'lookup entrance node');
     if (existingEntranceNode?.id) {
       targetId = existingEntranceNode.id;
     }
@@ -359,7 +363,7 @@ export async function saveNavigationNodeAdmin(params: {
       .eq('id', targetId)
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'update navigation node');
     return data;
   }
 
@@ -368,7 +372,7 @@ export async function saveNavigationNodeAdmin(params: {
     .insert(payload)
     .select('*')
     .single();
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'create navigation node');
   return data;
 }
 
@@ -419,7 +423,7 @@ export async function saveNavigationEdgeAdmin(params: {
       .eq('id', params.id)
       .select('*')
       .single();
-    if (error) throw new Error(error.message);
+    if (error) throw mapSupabaseError(error, 'update walkway edge');
     return data;
   }
 
@@ -428,8 +432,152 @@ export async function saveNavigationEdgeAdmin(params: {
     .insert(payload)
     .select('*')
     .single();
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'create walkway edge');
   return data;
+}
+
+const activeEdgeSplits = new Set<string>();
+
+/**
+ * Splits an existing walkway edge at a confirmed junction node into two connected edges.
+ * Uses the transactional Supabase RPC `split_navigation_edge_at_junction` when available,
+ * and falls back safely with endpoint checks + automatic Part 1 rollback if Part 2 creation fails.
+ */
+export async function splitNavigationEdgeAtJunctionAdmin(params: {
+  existingEdge: NavigationEdgeRow;
+  junctionNode: NavigationNodeRow;
+  firstHalfCoords: LatLngPoint[];
+  secondHalfCoords: LatLngPoint[];
+  firstDistanceMeters: number;
+  secondDistanceMeters: number;
+  actorId: string;
+}): Promise<{ firstEdge: NavigationEdgeRow; secondEdge: NavigationEdgeRow }> {
+  if (
+    params.junctionNode.id === params.existingEdge.from_node_id ||
+    params.junctionNode.id === params.existingEdge.to_node_id
+  ) {
+    throw new Error('This walkway segment already starts or ends at the selected junction.');
+  }
+
+  if (params.firstHalfCoords.length < 2 || params.secondHalfCoords.length < 2) {
+    throw new Error('Both split walkway halves must contain at least 2 valid coordinates.');
+  }
+
+  if (activeEdgeSplits.has(params.existingEdge.id)) {
+    throw new Error('A junction split for this walkway is already in progress. Please wait.');
+  }
+
+  activeEdgeSplits.add(params.existingEdge.id);
+  const supabase = requireClient();
+
+  try {
+    const baseName = params.existingEdge.edge_name?.trim() || 'Campus Walkway';
+    const firstGeoJson = lineStringGeoJsonFromCoords(params.firstHalfCoords) as unknown as Json;
+    const secondGeoJson = lineStringGeoJsonFromCoords(params.secondHalfCoords) as unknown as Json;
+
+    const { data: rpcData, error: rpcError } = await supabase.rpc(
+      'split_navigation_edge_at_junction',
+      {
+        p_existing_edge_id: params.existingEdge.id,
+        p_junction_node_id: params.junctionNode.id,
+        p_first_half_geojson: firstGeoJson,
+        p_second_half_geojson: secondGeoJson,
+        p_edge_name: baseName,
+      },
+    );
+
+    if (!rpcError && rpcData && typeof rpcData === 'object' && !Array.isArray(rpcData)) {
+      const payload = rpcData as { first_edge_id?: string; second_edge_id?: string };
+      if (payload.first_edge_id && payload.second_edge_id) {
+        const [firstRes, secondRes] = await Promise.all([
+          supabase.from('navigation_edges').select('*').eq('id', payload.first_edge_id).single(),
+          supabase.from('navigation_edges').select('*').eq('id', payload.second_edge_id).single(),
+        ]);
+
+        if (firstRes.error) throw mapSupabaseError(firstRes.error, 'load split walkway Part 1');
+        if (secondRes.error) throw mapSupabaseError(secondRes.error, 'load split walkway Part 2');
+        return { firstEdge: firstRes.data, secondEdge: secondRes.data };
+      }
+    }
+
+    if (rpcError) {
+      const errCode = String((rpcError as { code?: unknown }).code ?? '');
+      const errMsg = String(rpcError.message ?? '').toLowerCase();
+      const missingRpc =
+        errCode === '42883' ||
+        errCode === 'PGRST202' ||
+        errMsg.includes('could not find the function') ||
+        errMsg.includes('does not exist');
+
+      if (!missingRpc) {
+        throw mapSupabaseError(rpcError, 'split walkway edge at junction');
+      }
+    }
+
+    // Legacy two-step fallback only when migration 0010 RPC is not yet deployed:
+    // preserves original edge values and rolls back Part 1 if Part 2 insert fails.
+    const firstEdge = await saveNavigationEdgeAdmin({
+      id: params.existingEdge.id,
+      campusId: params.existingEdge.campus_id,
+      fromNodeId: params.existingEdge.from_node_id,
+      toNodeId: params.junctionNode.id,
+      edgeName: `${baseName} (Part 1)`,
+      pathCoords: params.firstHalfCoords,
+      distanceMeters: params.firstDistanceMeters,
+      directionality: params.existingEdge.directionality,
+      isPedestrianAccessible: params.existingEdge.is_pedestrian_accessible,
+      isStepFree: params.existingEdge.is_step_free,
+      isCovered: params.existingEdge.is_covered,
+      surfaceType: params.existingEdge.surface_type,
+      isClosed: params.existingEdge.is_closed,
+      verificationStatus: params.existingEdge.verification_status,
+      publicationStatus: params.existingEdge.publication_status,
+      sourceSegmentId: params.existingEdge.source_segment_id,
+      actorId: params.actorId,
+    });
+
+    try {
+      const secondEdge = await saveNavigationEdgeAdmin({
+        campusId: params.existingEdge.campus_id,
+        fromNodeId: params.junctionNode.id,
+        toNodeId: params.existingEdge.to_node_id,
+        edgeName: `${baseName} (Part 2)`,
+        pathCoords: params.secondHalfCoords,
+        distanceMeters: params.secondDistanceMeters,
+        directionality: params.existingEdge.directionality,
+        isPedestrianAccessible: params.existingEdge.is_pedestrian_accessible,
+        isStepFree: params.existingEdge.is_step_free,
+        isCovered: params.existingEdge.is_covered,
+        surfaceType: params.existingEdge.surface_type,
+        isClosed: params.existingEdge.is_closed,
+        verificationStatus: params.existingEdge.verification_status,
+        publicationStatus: params.existingEdge.publication_status,
+        sourceSegmentId: params.existingEdge.source_segment_id,
+        actorId: params.actorId,
+      });
+
+      return { firstEdge, secondEdge };
+    } catch (part2Err) {
+      // Best-effort rollback of Part 1 so a half-split graph never persists
+      try {
+        await supabase
+          .from('navigation_edges')
+          .update({
+            to_node_id: params.existingEdge.to_node_id,
+            edge_name: params.existingEdge.edge_name,
+            path_geojson: params.existingEdge.path_geojson,
+            distance_meters: params.existingEdge.distance_meters,
+            estimated_cost_seconds: params.existingEdge.estimated_cost_seconds,
+          })
+          .eq('id', params.existingEdge.id);
+      } catch {
+        // Ignore rollback failure and surface original error
+      }
+      throw part2Err;
+    }
+  } finally {
+    activeEdgeSplits.delete(params.existingEdge.id);
+  }
 }
 
 export async function createRouteClosureAdmin(params: {
@@ -452,8 +600,8 @@ export async function createRouteClosureAdmin(params: {
     supabase.from('navigation_edges').update({ is_closed: true }).eq('id', params.edgeId),
   ]);
 
-  if (closureRes.error) throw new Error(closureRes.error.message);
-  if (edgeRes.error) throw new Error(edgeRes.error.message);
+  if (closureRes.error) throw mapSupabaseError(closureRes.error, 'create route closure');
+  if (edgeRes.error) throw mapSupabaseError(edgeRes.error, 'mark walkway edge closed');
 }
 
 export async function reopenRouteClosureAdmin(
@@ -465,8 +613,8 @@ export async function reopenRouteClosureAdmin(
     supabase.from('route_closures').update({ is_active: false }).eq('id', closureId),
     supabase.from('navigation_edges').update({ is_closed: false }).eq('id', edgeId),
   ]);
-  if (closureRes.error) throw new Error(closureRes.error.message);
-  if (edgeRes.error) throw new Error(edgeRes.error.message);
+  if (closureRes.error) throw mapSupabaseError(closureRes.error, 'reopen route closure');
+  if (edgeRes.error) throw mapSupabaseError(edgeRes.error, 'reopen walkway edge');
 }
 
 export async function publishCampusNavigationGraphAdmin(params: {
@@ -480,7 +628,7 @@ export async function publishCampusNavigationGraphAdmin(params: {
     p_revision_label: params.revisionLabel.trim(),
     p_summary: params.summary.trim(),
   });
-  if (error) throw new Error(error.message);
+  if (error) throw mapSupabaseError(error, 'publish campus navigation graph');
   return data;
 }
 
@@ -523,6 +671,18 @@ export async function fetchPhase3DashboardCounts(): Promise<{
       .select('id', { count: 'exact', head: true })
       .eq('is_active', true),
   ]);
+
+  const firstError =
+    sessionsRes.error ||
+    segmentsRes.error ||
+    verifiedEdgesRes.error ||
+    publishedEdgesRes.error ||
+    nodesRes.error ||
+    pendingRes.error ||
+    closuresRes.error;
+  if (firstError) {
+    throw mapSupabaseError(firstError, 'load field survey metrics');
+  }
 
   return {
     surveySessions: sessionsRes.count ?? 0,

@@ -7,14 +7,23 @@ import {
 } from '../lib/geospatial/geometry';
 import {
   aggregateStationarySamples,
+  assessGpsReadingForOperation,
   buildProcessedGeometryFromPoints,
   classifyGpsAccuracy,
+  createGpsPolicyFromSettings,
   evaluateTrackPoint,
   simplifyTrackPreservingTurns,
   validateGpsReading,
   type EvaluatedTrackPoint,
   type RawGpsReading,
 } from '../lib/geospatial/gpsQuality';
+import { splitPolylineAtJunction } from '../lib/geospatial/guidedRouteBuilder';
+import {
+  clearSurveyRecoverySnapshot,
+  getRecoveryStorageKey,
+  loadSurveyRecoverySnapshot,
+  saveSurveyRecoverySnapshot,
+} from '../lib/geospatial/surveyRecoveryBuffer';
 import { degreesToCardinalDirection } from '../lib/geospatial/compass';
 
 function makeReading(overrides: Partial<RawGpsReading> = {}): RawGpsReading {
@@ -175,5 +184,133 @@ describe('GPS Quality Control, Drift Filtering, & Stationary Averaging', () => {
     expect(processed.rawCoords).toHaveLength(4);
     expect(processed.excludedCount).toBe(1);
     expect(processed.processedCoords).toHaveLength(3);
+  });
+
+  it('evaluates GPS readings cleanly per operation context using database-backed policies', () => {
+    const policy = createGpsPolicyFromSettings({
+      gps_preferred_max_meters: 10,
+      gps_caution_max_meters: 25,
+      network_match_tolerance_meters: 40,
+      arrival_radius_meters: 20,
+      walking_speed_mps: 1.4,
+    });
+
+    const moderateReading = makeReading({ accuracyMeters: 18 });
+    const entranceCheck = assessGpsReadingForOperation(
+      moderateReading,
+      'entrance_capture',
+      policy,
+    );
+    expect(entranceCheck.tier).toBe('moderate');
+    expect(entranceCheck.allowAutoVerification).toBe(false);
+
+    const walkingCheck = assessGpsReadingForOperation(
+      moderateReading,
+      'walking_track',
+      policy,
+    );
+    expect(walkingCheck.tier).toBe('moderate');
+    expect(walkingCheck.allowAutoVerification).toBe(true);
+
+    const wideDisplay = assessGpsReadingForOperation(
+      makeReading({ accuracyMeters: 65 }),
+      'position_display',
+      policy,
+    );
+    expect(wideDisplay.tier).toBe('moderate');
+
+    const wideMatch = assessGpsReadingForOperation(
+      makeReading({ accuracyMeters: 65 }),
+      'public_match',
+      policy,
+    );
+    expect(wideMatch.tier).toBe('uncertain');
+    expect(wideMatch.allowAutoVerification).toBe(false);
+
+    const wideArrival = assessGpsReadingForOperation(
+      makeReading({ accuracyMeters: 35 }),
+      'arrival_check',
+      policy,
+    );
+    expect(wideArrival.tier).toBe('uncertain');
+    expect(wideArrival.allowAutoVerification).toBe(false);
+  });
+
+  it('rejects single extreme jump outliers relative to median in stationary multi-sampling and blocks direct publish when wide', () => {
+    const tightCluster = aggregateStationarySamples([
+      makeReading({ latitude: 5.1005, longitude: 6.0652, accuracyMeters: 6 }),
+      makeReading({ latitude: 5.10052, longitude: 6.06521, accuracyMeters: 8 }),
+      makeReading({ latitude: 5.1025, longitude: 6.0672, accuracyMeters: 10 }), // ~310m jump outlier
+    ]);
+    expect(tightCluster).not.toBeNull();
+    expect(tightCluster!.rejectedOutlierCount).toBe(1);
+    expect(tightCluster!.usedSampleCount).toBe(2);
+    expect(tightCluster!.canPublishDirectly).toBe(true);
+
+    const wideCluster = aggregateStationarySamples([
+      makeReading({ latitude: 5.1005, longitude: 6.0652, accuracyMeters: 45 }),
+      makeReading({ latitude: 5.10052, longitude: 6.06522, accuracyMeters: 52 }),
+    ]);
+    expect(wideCluster).not.toBeNull();
+    expect(wideCluster!.qualityClass).toBe('poor');
+    expect(wideCluster!.canPublishDirectly).toBe(false);
+    expect(wideCluster!.recommendedAction).toBe('draft_approximate_only');
+  });
+
+  it('splits existing walkway polylines accurately at confirmed junctions and rejects distant/endpoint splits', () => {
+    const line = [
+      { latitude: 5.1, longitude: 6.065 },
+      { latitude: 5.1005, longitude: 6.065 },
+      { latitude: 5.101, longitude: 6.065 },
+    ];
+
+    const splitOk = splitPolylineAtJunction(
+      line,
+      { latitude: 5.1004, longitude: 6.06503 },
+      25,
+    );
+    expect(splitOk.canSplit).toBe(true);
+    expect(splitOk.firstHalfCoords.length).toBeGreaterThanOrEqual(2);
+    expect(splitOk.secondHalfCoords.length).toBeGreaterThanOrEqual(2);
+    expect(splitOk.distanceToPolylineMeters).toBeLessThan(10);
+
+    const tooFar = splitPolylineAtJunction(
+      line,
+      { latitude: 5.102, longitude: 6.068 },
+      25,
+    );
+    expect(tooFar.canSplit).toBe(false);
+    expect(tooFar.reason).toContain('away from this walkway');
+  });
+
+  it('isolates local survey recovery snapshots per administrator ID', () => {
+    clearSurveyRecoverySnapshot('admin-a');
+    clearSurveyRecoverySnapshot('admin-b');
+    expect(getRecoveryStorageKey('admin-a')).not.toBe(getRecoveryStorageKey('admin-b'));
+
+    saveSurveyRecoverySnapshot({
+      sessionId: 'sess-a',
+      campusId: 'camp-1',
+      surveyName: 'Admin A Walk',
+      administratorId: 'admin-a',
+      sessionStatus: 'recording',
+      startedAtIso: '2026-07-01T09:00:00.000Z',
+      nextSequenceNumber: 2,
+      recordedDistanceMeters: 30,
+      points: [],
+      pendingCheckpoints: [],
+      lastUpdatedIso: '2026-07-01T09:01:00.000Z',
+      interruptionNote: null,
+      lastConfirmedPosition: {
+        latitude: 5.1,
+        longitude: 6.065,
+        label: 'Main Gate',
+        recordedAtIso: '2026-07-01T09:00:00.000Z',
+      },
+    });
+
+    expect(loadSurveyRecoverySnapshot('admin-a')?.sessionId).toBe('sess-a');
+    expect(loadSurveyRecoverySnapshot('admin-b')).toBeNull();
+    clearSurveyRecoverySnapshot('admin-a');
   });
 });

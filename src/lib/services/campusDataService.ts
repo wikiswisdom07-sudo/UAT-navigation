@@ -1,9 +1,11 @@
+import { normalizeSafeStoragePath, STORAGE_BUCKETS } from '../../config/storage';
 import {
   mapRawEdgeRowToGraphEdge,
   type GraphEdge,
   type GraphNode,
 } from '../routing/dijkstraRouter';
 import { getSupabaseClient, isSupabaseConfigured } from '../supabase/client';
+import { mapSupabaseError } from '../supabase/errorMapper';
 import type { Database } from '../supabase/schema.types';
 
 export type CampusRow = Database['public']['Tables']['campuses']['Row'];
@@ -81,13 +83,22 @@ export interface PublicNavigationGraphBundle {
   error: string | null;
 }
 
+/**
+ * Only resolves public URLs for objects in `campus-photos-published`.
+ * Never exposes `campus-photos-draft` URLs on the public side.
+ */
 export function resolvePublishedPhotoUrl(storageBucket: string, storagePath: string): string | null {
   const supabase = getSupabaseClient();
-  if (!supabase || storageBucket !== 'campus-photos-published') {
+  if (!supabase || storageBucket !== STORAGE_BUCKETS.PUBLISHED) {
     return null;
   }
-  const { data } = supabase.storage.from(storageBucket).getPublicUrl(storagePath);
-  return data.publicUrl ?? null;
+  try {
+    const safePath = normalizeSafeStoragePath(storagePath);
+    const { data } = supabase.storage.from(STORAGE_BUCKETS.PUBLISHED).getPublicUrl(safePath);
+    return data.publicUrl ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
@@ -147,7 +158,7 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
         .from('location_photos')
         .select('*')
         .eq('publication_status', 'published')
-        .eq('storage_bucket', 'campus-photos-published')
+        .eq('storage_bucket', STORAGE_BUCKETS.PUBLISHED)
         .order('is_primary', { ascending: false })
         .order('display_order', { ascending: true }),
     ]);
@@ -162,6 +173,7 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
       photosRes.error;
 
     if (firstError) {
+      const mapped = mapSupabaseError(firstError, 'load public campus directory');
       return {
         configured: true,
         campus: null,
@@ -170,9 +182,7 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
         faculties: [],
         departments: [],
         locations: [],
-        error: firstError.code
-          ? `[${firstError.code}] ${firstError.message}`
-          : firstError.message,
+        error: mapped.userMessage,
       };
     }
 
@@ -235,7 +245,7 @@ export async function fetchPublicDirectory(): Promise<PublicDirectoryBundle> {
       faculties: [],
       departments: [],
       locations: [],
-      error: err instanceof Error ? err.message : 'Failed to load campus data.',
+      error: mapSupabaseError(err, 'load public campus directory').userMessage,
     };
   }
 }
@@ -292,10 +302,22 @@ export async function fetchPublicLocationBySlug(
       .select('*')
       .eq('location_id', target.id)
       .eq('publication_status', 'published')
-      .eq('storage_bucket', 'campus-photos-published')
+      .eq('storage_bucket', STORAGE_BUCKETS.PUBLISHED)
       .order('is_primary', { ascending: false })
       .order('display_order', { ascending: true }),
   ]);
+
+  const childErr = entrancesRes.error || photosRes.error;
+  if (childErr) {
+    return {
+      configured: true,
+      location: target,
+      entrances: entrancesRes.data ?? [],
+      photos: [],
+      subLocations: directory.locations.filter((item) => item.parent_location_id === target.id),
+      error: mapSupabaseError(childErr, 'load location entrances and photos').userMessage,
+    };
+  }
 
   const photos = (photosRes.data ?? [])
     .map((photo) => {
@@ -370,9 +392,7 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
         entrances: [],
         activeClosures: [],
         activeClosedEdgeIds: new Set(),
-        error: firstError.code
-          ? `[${firstError.code}] ${firstError.message}`
-          : firstError.message,
+        error: mapSupabaseError(firstError, 'load verified pedestrian network').userMessage,
       };
     }
 
@@ -414,10 +434,7 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
       entrances: [],
       activeClosures: [],
       activeClosedEdgeIds: new Set(),
-      error:
-        err instanceof Error
-          ? err.message
-          : 'Failed to load verified pedestrian network.',
+      error: mapSupabaseError(err, 'load verified pedestrian network').userMessage,
     };
   }
 }
@@ -433,7 +450,7 @@ export async function fetchPublicSiteMedia(): Promise<PublicSiteMediaRecord[]> {
       .from('site_media_assets')
       .select('*')
       .eq('publication_status', 'published')
-      .eq('storage_bucket', 'campus-photos-published')
+      .eq('storage_bucket', STORAGE_BUCKETS.PUBLISHED)
       .order('display_order', { ascending: true });
 
     if (error || !data) {

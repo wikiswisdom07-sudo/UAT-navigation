@@ -84,6 +84,7 @@ vi.mock('../context/SiteMediaContext', () => ({
 vi.mock('../lib/services/adminDataService', () => ({
   fetchAdminReferenceData: mocks.fetchAdminReferenceData,
   fetchAdminDashboardSnapshot: mocks.fetchAdminDashboardSnapshot,
+  fetchGpsPolicySettingsAdmin: vi.fn().mockResolvedValue(null),
   fetchAllPhotosAdmin: mocks.fetchAllPhotosAdmin,
   fetchSiteMediaAssetsAdmin: mocks.fetchSiteMediaAssetsAdmin,
   saveLocationAdmin: mocks.saveLocationAdmin,
@@ -111,6 +112,7 @@ vi.mock('../lib/services/fieldSurveyService', () => ({
   fetchNavigationGraphAdmin: mocks.fetchNavigationGraphAdmin,
   saveNavigationNodeAdmin: mocks.saveNavigationNodeAdmin,
   saveNavigationEdgeAdmin: mocks.saveNavigationEdgeAdmin,
+  splitNavigationEdgeAtJunctionAdmin: vi.fn(),
   publishCampusNavigationGraphAdmin: mocks.publishCampusNavigationGraphAdmin,
   toggleTrackPointExclusionAdmin: vi.fn(),
 }));
@@ -649,7 +651,7 @@ describe('Phase 5 Guided Campus Mapping Recorder (7-Stage Flow)', () => {
 });
 
 describe('Phase 5 Faculty Statuses & Multi-Stop Walk Review', () => {
-  it('shows Not mapped yet vs Published on Map and Capture Its Location action on AdminFacultiesPage', async () => {
+  it('shows Not mapped yet vs Published on Map and Map This Place action on AdminFacultiesPage', async () => {
     render(
       <MemoryRouter>
         <AdminFacultiesPage />
@@ -662,7 +664,7 @@ describe('Phase 5 Faculty Statuses & Multi-Stop Walk Review', () => {
     expect(screen.getByText('Published on Map')).toBeInTheDocument();
     expect(screen.getByText('Not mapped yet')).toBeInTheDocument();
 
-    const captureLink = screen.getByRole('link', { name: /Capture Its Location/i });
+    const captureLink = screen.getByRole('link', { name: /Map This Place/i });
     expect(captureLink).toHaveAttribute('href', '/admin-nav/field-mapping/new?facultyId=fac-2');
     expect(screen.getByRole('link', { name: /Building \/ Room/i })).toHaveAttribute(
       'href',
@@ -895,6 +897,9 @@ describe('Phase 5 Public Map Two-Question Directions & Visitor Tour', () => {
     expect(await screen.findByText(/Campus Map Tour · Step 1 of 6/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Skip Tour/i }));
     expect(hasCompletedTour(PUBLIC_TOUR_STORAGE_KEY)).toBe(true);
+
+    // Map is unobstructed by default; click Directions trigger to open planner
+    fireEvent.click(screen.getByRole('button', { name: /Open walking directions/i }));
 
     expect(screen.getByText(/1\. Where are you\?/i)).toBeInTheDocument();
     expect(screen.getByText(/2\. Where are you going\?/i)).toBeInTheDocument();

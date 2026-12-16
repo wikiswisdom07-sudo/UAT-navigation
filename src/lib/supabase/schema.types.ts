@@ -1017,6 +1017,20 @@ export interface Database {
         };
         Returns: string;
       };
+      split_navigation_edge_at_junction: {
+        Args: {
+          p_existing_edge_id: string;
+          p_junction_node_id: string;
+          p_first_half_geojson: Json;
+          p_second_half_geojson: Json;
+          p_edge_name?: string | null;
+        };
+        Returns: Json;
+      };
+      verify_admin_write_capability: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
     };
     Enums: {
       publication_status: PublicationStatus;

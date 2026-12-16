@@ -1,3 +1,10 @@
+import {
+  ALLOWED_INPUT_IMAGE_MIME_TYPES,
+  MAX_INPUT_IMAGE_BYTES,
+  MAX_PROCESSED_IMAGE_DIMENSION_PX,
+  MAX_STORAGE_IMAGE_BYTES,
+} from '../../config/storage';
+
 export interface ProcessedImageResult {
   blob: Blob;
   mimeType: 'image/webp' | 'image/jpeg';
@@ -7,12 +14,6 @@ export interface ProcessedImageResult {
   originalBytes: number;
   processedBytes: number;
 }
-
-const MAX_INPUT_BYTES = 15 * 1024 * 1024; // 15 MB pre-compression limit
-const MAX_OUTPUT_BYTES = 5 * 1024 * 1024; // 5 MB Supabase bucket limit
-const MAX_DIMENSION_PX = 1600;
-
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
 function isHeicOrHeif(file: File): boolean {
   const mime = file.type.toLowerCase();
@@ -108,12 +109,17 @@ export async function validateAndStripExifImage(
     lowerName.endsWith('.png') ||
     lowerName.endsWith('.webp');
 
-  if (!ALLOWED_MIME_TYPES.has(file.type.toLowerCase()) && !(file.type === '' && hasAllowedExtension)) {
+  if (
+    !ALLOWED_INPUT_IMAGE_MIME_TYPES.has(file.type.toLowerCase()) &&
+    !(file.type === '' && hasAllowedExtension)
+  ) {
     throw new Error('Only JPEG, PNG, and WebP photographs are supported.');
   }
 
-  if (file.size <= 0 || file.size > MAX_INPUT_BYTES) {
-    throw new Error('Selected photograph must be smaller than 15 MB before compression (5 MB max upload).');
+  if (file.size <= 0 || file.size > MAX_INPUT_IMAGE_BYTES) {
+    throw new Error(
+      'Selected photograph must be smaller than 15 MB before compression (5 MB max upload).',
+    );
   }
 
   const validHeader = await verifyImageMagicBytes(file);
@@ -122,7 +128,10 @@ export async function validateAndStripExifImage(
   }
 
   const img = await loadBitmap(file);
-  const scale = Math.min(1, MAX_DIMENSION_PX / Math.max(img.naturalWidth, img.naturalHeight));
+  const scale = Math.min(
+    1,
+    MAX_PROCESSED_IMAGE_DIMENSION_PX / Math.max(img.naturalWidth, img.naturalHeight),
+  );
   const targetWidth = Math.max(1, Math.round(img.naturalWidth * scale));
   const targetHeight = Math.max(1, Math.round(img.naturalHeight * scale));
 
@@ -151,7 +160,7 @@ export async function validateAndStripExifImage(
     throw new Error('Failed to process and compress photograph.');
   }
 
-  if (blob.size > MAX_OUTPUT_BYTES) {
+  if (blob.size > MAX_STORAGE_IMAGE_BYTES) {
     throw new Error('Compressed photograph exceeds the 5 MB upload limit.');
   }
 
@@ -167,15 +176,16 @@ export async function validateAndStripExifImage(
 }
 
 export function buildUniquePhotoPath(locationId: string, extension: 'webp' | 'jpg'): string {
+  const safeLocationId = locationId.replace(/[^a-zA-Z0-9_-]/g, '') || 'location';
   const uniqueId =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-  return `locations/${locationId}/${uniqueId}.${extension}`;
+  return `locations/${safeLocationId}/${uniqueId}.${extension}`;
 }
 
 export function buildUniqueSiteMediaPath(slotKey: string, extension: 'webp' | 'jpg'): string {
-  const safeSlot = slotKey.replace(/[^a-zA-Z0-9_-]/g, '-');
+  const safeSlot = slotKey.replace(/[^a-zA-Z0-9_-]/g, '-') || 'site-slot';
   const uniqueId =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()

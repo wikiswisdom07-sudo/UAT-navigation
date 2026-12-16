@@ -17,13 +17,17 @@ import type { MapMarkerItem, MapPolylineItem } from '../../components/map/Leafle
 import { useAdminAuth } from '../../context/AdminAuthContext';
 import {
   calculatePolylineDistanceMeters,
+  parseLineStringGeoJson,
   type LatLngPoint,
 } from '../../lib/geospatial/geometry';
 import {
   buildProcessedGeometryFromPoints,
   type EvaluatedTrackPoint,
 } from '../../lib/geospatial/gpsQuality';
-import { prepareProposedSegmentsFromSession } from '../../lib/geospatial/guidedRouteBuilder';
+import {
+  prepareProposedSegmentsFromSession,
+  splitPolylineAtJunction,
+} from '../../lib/geospatial/guidedRouteBuilder';
 import {
   fetchAllPhotosAdmin,
   fetchAdminReferenceData,
@@ -37,9 +41,11 @@ import {
   publishCampusNavigationGraphAdmin,
   saveNavigationEdgeAdmin,
   saveNavigationNodeAdmin,
+  splitNavigationEdgeAtJunctionAdmin,
   toggleTrackPointExclusionAdmin,
   updateSurveySessionAdmin,
   type CheckpointRow,
+  type NavigationEdgeRow,
   type NavigationNodeRow,
   type SurveySegmentRow,
   type SurveySessionRow,
@@ -80,6 +86,7 @@ export function AdminSurveyReviewPage() {
   const [checkpoints, setCheckpoints] = useState<CheckpointRow[]>([]);
   const [segments, setSegments] = useState<SurveySegmentRow[]>([]);
   const [existingNodes, setExistingNodes] = useState<NavigationNodeRow[]>([]);
+  const [existingEdges, setExistingEdges] = useState<NavigationEdgeRow[]>([]);
   const [locations, setLocations] = useState<LocationRow[]>([]);
   const [photoLocationIds, setPhotoLocationIds] = useState<Set<string>>(new Set());
   const [verifiedCenter, setVerifiedCenter] = useState<{ lat: number; lng: number } | null>(null);
@@ -114,13 +121,8 @@ export function AdminSurveyReviewPage() {
       const [data, refData, graphData, allPhotos] = await Promise.all([
         fetchSurveySessionDetailAdmin(sessionId),
         fetchAdminReferenceData(),
-        fetchNavigationGraphAdmin().catch(() => ({
-          nodes: [],
-          edges: [],
-          closures: [],
-          revisions: [],
-        })),
-        fetchAllPhotosAdmin().catch(() => []),
+        fetchNavigationGraphAdmin(),
+        fetchAllPhotosAdmin(),
       ]);
       const campus = refData.campuses[0] ?? null;
       if (campus && campus.center_lat !== null && campus.center_lng !== null) {
@@ -128,6 +130,7 @@ export function AdminSurveyReviewPage() {
       }
       setLocations(refData.locations);
       setExistingNodes(graphData.nodes);
+      setExistingEdges(graphData.edges ?? []);
       setPhotoLocationIds(new Set(allPhotos.map((p) => p.location_id)));
       setSession(data.session);
       setPoints(data.points);
@@ -168,6 +171,85 @@ export function AdminSurveyReviewPage() {
     () => buildProcessedGeometryFromPoints(trimmedEvaluatedPoints, 1.5),
     [trimmedEvaluatedPoints],
   );
+
+  // Detect checkpoints along existing published/draft walkways that could split an edge cleanly
+  const junctionSplitCandidates = useMemo(() => {
+    const candidates: Array<{
+      checkpoint: CheckpointRow;
+      edge: NavigationEdgeRow;
+      splitPreview: ReturnType<typeof splitPolylineAtJunction>;
+    }> = [];
+    if (checkpoints.length === 0 || existingEdges.length === 0) return candidates;
+
+    for (const cp of checkpoints) {
+      const cpCoord: LatLngPoint = {
+        latitude: Number(cp.latitude),
+        longitude: Number(cp.longitude),
+      };
+      for (const edge of existingEdges) {
+        if (edge.is_closed) continue;
+        const coords = parseLineStringGeoJson(edge.path_geojson);
+        const splitPreview = splitPolylineAtJunction(coords, cpCoord, 25);
+        if (splitPreview.canSplit) {
+          candidates.push({ checkpoint: cp, edge, splitPreview });
+          break;
+        }
+      }
+    }
+    return candidates;
+  }, [checkpoints, existingEdges]);
+
+  const handleSplitEdgeAtCheckpoint = async (candidate: {
+    checkpoint: CheckpointRow;
+    edge: NavigationEdgeRow;
+    splitPreview: ReturnType<typeof splitPolylineAtJunction>;
+  }) => {
+    if (!session || !user || !canVerify || !candidate.splitPreview.canSplit) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const cp = candidate.checkpoint;
+      const existingMatch = existingNodes.find((n) => n.source_checkpoint_id === cp.id);
+      const junctionNode =
+        existingMatch ??
+        (await saveNavigationNodeAdmin({
+          campusId: session.campus_id,
+          locationId: cp.location_id ?? null,
+          entranceId: cp.entrance_id ?? null,
+          nodeType: cp.location_id ? 'building_entrance' : 'junction',
+          name: cp.label,
+          latitude: Number(cp.latitude),
+          longitude: Number(cp.longitude),
+          isStepFree,
+          verificationStatus: 'verified',
+          publicationStatus: candidate.edge.publication_status,
+          sourceCheckpointId: cp.id,
+          actorId: user.id,
+        }));
+
+      await splitNavigationEdgeAtJunctionAdmin({
+        existingEdge: candidate.edge,
+        junctionNode,
+        firstHalfCoords: candidate.splitPreview.firstHalfCoords,
+        secondHalfCoords: candidate.splitPreview.secondHalfCoords,
+        firstDistanceMeters: candidate.splitPreview.firstDistanceMeters,
+        secondDistanceMeters: candidate.splitPreview.secondDistanceMeters,
+        actorId: user.id,
+      });
+
+      await loadDetail();
+      setNotice(
+        `Split "${candidate.edge.edge_name ?? 'walkway'}" at junction "${cp.label}".`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Could not split existing path at junction.',
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleTogglePoint = async (pt: TrackPointRow) => {
     setError(null);
@@ -226,15 +308,21 @@ export function AdminSurveyReviewPage() {
     }
   };
 
-  // Stage 6 & 7: Approve & Publish Campus Map in one clean action
+  // Stage 6 & 7: Approve & Publish Campus Map (blocks segments with GPS gaps)
   const handleApproveAndPublish = async () => {
     if (!session || !user || !canVerify || !guidedPreparation) return;
     const validSegments = guidedPreparation.segments.filter(
-      (s) => s.processedCoords.length >= 2,
+      (s) => s.eligibleForPublication && s.processedCoords.length >= 2,
     );
+    const blockedSegments = guidedPreparation.segments.filter(
+      (s) => !s.eligibleForPublication,
+    );
+
     if (validSegments.length === 0) {
       setError(
-        'This walk does not have enough clear GPS points to publish a walking path yet. Try recording the walk outdoors again.',
+        blockedSegments.length > 0
+          ? 'Automatic publishing is blocked because every section in this walk has a GPS signal gap or too few clear points. Record the missing section cleanly outdoors before publishing.'
+          : 'This walk does not have enough clear GPS points to publish a walking path yet. Try recording the walk outdoors again.',
       );
       return;
     }
@@ -244,6 +332,32 @@ export function AdminSurveyReviewPage() {
     setNotice(null);
 
     try {
+      // Save blocked segments as pending_review only without generating synthetic navigation edges
+      for (const blocked of blockedSegments) {
+        if (blocked.processedCoords.length < 2) continue;
+        const existingSeg = segments[blocked.segmentIndex];
+        await createOrUpdateSurveySegmentAdmin({
+          id: existingSeg?.id,
+          sessionId: session.id,
+          startCheckpointId: blocked.startCheckpoint?.id ?? null,
+          endCheckpointId: blocked.endCheckpoint?.id ?? null,
+          segmentName: blocked.segmentName,
+          rawCoords: blocked.rawCoords,
+          processedCoords: blocked.processedCoords,
+          distanceMeters: blocked.distanceMeters,
+          qualityInfo: {
+            segmentIndex: blocked.segmentIndex,
+            totalPoints: blocked.pointCount,
+            excludedPoints: blocked.excludedPointCount,
+            gapCount: blocked.gapCount,
+            issues: blocked.issueMessages,
+          },
+          verificationStatus: 'pending_review',
+          reviewedBy: user.id,
+          reviewNotes: 'Held back from publication due to GPS gap — record missing section cleanly.',
+        });
+      }
+
       // Cache saved nodes per checkpoint ID so consecutive legs share exact node IDs cleanly
       const nodeByCheckpointId = new Map<string, NavigationNodeRow>();
 
@@ -348,7 +462,7 @@ export function AdminSurveyReviewPage() {
       }
 
       if (touchedLocationIds.size > 0) {
-        const allPhotos = await fetchAllPhotosAdmin().catch(() => []);
+        const allPhotos = await fetchAllPhotosAdmin();
         for (const locId of touchedLocationIds) {
           const loc = locations.find((l) => l.id === locId);
           if (loc && loc.publication_status !== 'published' && (loc.latitude !== null || loc.parent_location_id)) {
@@ -393,8 +507,8 @@ export function AdminSurveyReviewPage() {
       }
 
       await updateSurveySessionAdmin(session.id, {
-        session_status: 'verified',
-        review_status: 'verified',
+        session_status: blockedSegments.length > 0 ? 'awaiting_review' : 'verified',
+        review_status: blockedSegments.length > 0 ? 'pending_review' : 'verified',
       });
 
       await publishCampusNavigationGraphAdmin({
@@ -405,7 +519,11 @@ export function AdminSurveyReviewPage() {
 
       setPublishedSuccess(true);
       await loadDetail();
-      setNotice('Your campus map has been updated.');
+      setNotice(
+        blockedSegments.length > 0
+          ? `Published ${validSegments.length} clean path section(s). ${blockedSegments.length} incomplete section(s) were held back for re-walking.`
+          : 'Your campus map has been updated.',
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Failed to publish updates to the campus map.',
@@ -691,7 +809,11 @@ export function AdminSurveyReviewPage() {
                   {guidedPreparation?.segments.map((seg) => (
                     <div
                       key={seg.segmentIndex}
-                      className="rounded-md border border-[#DCE5DF] p-3 text-xs space-y-1.5"
+                      className={`rounded-md border p-3 text-xs space-y-1.5 ${
+                        seg.eligibleForPublication
+                          ? 'border-[#DCE5DF]'
+                          : 'border-[#B45309]/40 bg-[#FFFBEB]'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-[#17231E]">{seg.segmentName}</span>
@@ -700,8 +822,22 @@ export function AdminSurveyReviewPage() {
                         </span>
                       </div>
 
+                      {!seg.eligibleForPublication ? (
+                        <div className="space-y-1.5">
+                          <p className="font-semibold text-[#92400E]">
+                            Blocked from automatic publishing (incomplete GPS recording or gap)
+                          </p>
+                          <Link
+                            to={`/admin-nav/field-mapping/new`}
+                            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[var(--radius-control)] border border-[#205A3E] bg-white px-3 text-xs font-semibold text-[#205A3E] hover:bg-[#E6EFE9]"
+                          >
+                            Record Missing Section
+                          </Link>
+                        </div>
+                      ) : null}
+
                       {seg.issueMessages.map((msg, i) => (
-                        <p key={i} className="text-[#ED2637]">
+                        <p key={i} className="text-[#92400E]">
                           {msg}
                         </p>
                       ))}
@@ -756,6 +892,41 @@ export function AdminSurveyReviewPage() {
                     </div>
                   ))}
                 </div>
+
+                {/* Junction Splits Along Existing Campus Walkways */}
+                {canVerify && junctionSplitCandidates.length > 0 ? (
+                  <div className="space-y-2 rounded-md border border-[#205A3E]/30 bg-[#E6EFE9]/60 p-3 text-xs">
+                    <h3 className="font-bold text-[#17231E]">
+                      Connect New Junctions Into Existing Paths
+                    </h3>
+                    {junctionSplitCandidates.map((cand) => (
+                      <div
+                        key={`${cand.checkpoint.id}-${cand.edge.id}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded bg-white p-2 border border-[#DCE5DF]"
+                      >
+                        <div>
+                          <p className="font-semibold text-[#17231E]">
+                            {cand.checkpoint.label} sits on &ldquo;
+                            {cand.edge.edge_name ?? 'Existing Walkway'}&rdquo;
+                          </p>
+                          <p className="text-[11px] text-[#43554D]">
+                            {cand.splitPreview.distanceToPolylineMeters} m from path · splits into{' '}
+                            {Math.round(cand.splitPreview.firstDistanceMeters)} m +{' '}
+                            {Math.round(cand.splitPreview.secondDistanceMeters)} m
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSplitEdgeAtCheckpoint(cand)}
+                          className="min-h-[36px] rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          Split Path &amp; Connect
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
 
                 {/* Simple Path Options */}
                 <div className="grid grid-cols-2 gap-3 text-xs pt-1">
