@@ -136,10 +136,17 @@ export function LocationDetailPage() {
             <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12">
               <div className="lg:col-span-7 space-y-6">
                 <div className="rounded-[var(--radius-card)] border border-[#DCE5DF] bg-white p-6 sm:p-8 shadow-[var(--shadow-card)]">
-                  <p className="text-sm font-semibold text-[#39865F]">
+                  <p className="text-xs font-semibold text-[#205A3E]">
+                    {loc.coverage_scope === 'community'
+                      ? 'UAT Navigate — Verified Community Location'
+                      : 'UAT Navigate — Verified Campus Location'}
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-[#39865F]">
                     {loc.category_name}
                     {' · '}
-                    {isNearby ? 'Surrounding Toru-Orua Area' : 'On UAT Campus'}
+                    {loc.coverage_scope === 'community' || isNearby
+                      ? 'Toru-Orua Community Area'
+                      : 'On UAT Campus'}
                     {loc.faculty_name ? ` · ${loc.faculty_name}` : ''}
                     {loc.department_name ? ` · ${loc.department_name}` : ''}
                   </p>

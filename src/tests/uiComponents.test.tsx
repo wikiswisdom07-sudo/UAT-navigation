@@ -76,7 +76,7 @@ describe('Field Mapping & Public Navigation UI Components', () => {
     expect(
       await screen.findByText(/Supabase connection pending/i),
     ).toBeInTheDocument();
-    expect(screen.getByPlaceholderText('Search UAT campus')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Search UAT campus/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Open walking directions/i }));
     expect(screen.getByText(/1\. Where are you\?/i)).toBeInTheDocument();
     expect(screen.getByText(/2\. Where are you going\?/i)).toBeInTheDocument();

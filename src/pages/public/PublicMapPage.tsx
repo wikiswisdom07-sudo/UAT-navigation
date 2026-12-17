@@ -14,10 +14,12 @@ import {
   Compass,
   Copy,
   Crosshair,
+  DoorOpen,
   ExternalLink,
   Footprints,
   Globe,
   HelpCircle,
+  Info,
   List,
   MapPin,
   Navigation,
@@ -45,11 +47,7 @@ import {
   isValidCoordinatePair,
 } from '../../lib/geospatial/polygonCoverage';
 import { useGeolocationTracker } from '../../lib/hooks/useGeolocationTracker';
-import {
-  getGooglePlacesCapabilityState,
-  subscribeGooglePlacesCapability,
-  type GooglePlacesCapabilityState,
-} from '../../lib/map/googleMapsLoader';
+import { getGooglePlacesCapabilityState } from '../../lib/map/googleMapsLoader';
 import {
   AROUND_CAMPUS_CATEGORIES,
   autocompleteCommunityPlaces,
@@ -72,11 +70,11 @@ import {
   PUBLIC_VISITOR_TOUR_STEPS,
 } from '../../lib/onboarding/tourSteps';
 import {
-  evaluateLiveNavigationProgress,
-  findBestRouteBetweenNodes,
-  matchUserPositionToNetwork,
-  type CalculatedRouteResult,
-} from '../../lib/routing/dijkstraRouter';
+  computeHybridWalkingRoute,
+  evaluateHybridLiveNavigationProgress,
+  type HybridCalculatedRouteResult,
+  type HybridRouteEndpoint,
+} from '../../lib/routing/hybridRouter';
 import {
   fetchPublicDirectory,
   fetchPublicNavigationGraph,
@@ -135,9 +133,6 @@ export function PublicMapPage() {
   const [graphBundle, setGraphBundle] = useState<PublicNavigationGraphBundle | null>(null);
   const [loading, setLoading] = useState(true);
   const [mapProviderMode, setMapProviderMode] = useState<MapProviderMode>('leaflet_osm');
-  const [placesCapability, setPlacesCapability] = useState<GooglePlacesCapabilityState>(() =>
-    getGooglePlacesCapabilityState(),
-  );
 
   // Unified search bar state with 260ms debounce & 3-scope mode
   const [searchScope, setSearchScope] = useState<SearchScopeMode>('all');
@@ -168,21 +163,26 @@ export function PublicMapPage() {
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [fullScreenActive, setFullScreenActive] = useState(false);
 
-  // Simple Two-Question Walking Directions State
+  // Simple Two-Question Hybrid Walking Directions State
   const [startChoiceType, setStartChoiceType] = useState<'gps' | 'main_gate' | 'other'>('gps');
   const [startLocationId, setStartLocationId] = useState<string>('');
+  const [startGooglePlace, setStartGooglePlace] =
+    useState<CommunityGooglePlaceCandidate | null>(null);
   const [startSearchQuery, setStartSearchQuery] = useState('');
   const [destinationSearchQuery, setDestinationSearchQuery] = useState('');
   const [stepFreeOnly, setStepFreeOnly] = useState(false);
   const [preferCovered, setPreferCovered] = useState(false);
-  const [routeResult, setRouteResult] = useState<CalculatedRouteResult | null>(null);
+  const [routeComputing, setRouteComputing] = useState(false);
+  const [routeResult, setRouteResult] = useState<HybridCalculatedRouteResult | null>(null);
   const [routeStatusMessage, setRouteStatusMessage] = useState<string | null>(null);
   const [activeStartLocationId, setActiveStartLocationId] = useState<string | null>(null);
 
-  // Live Navigation Guidance
+  // Live Multi-Leg Navigation Guidance
   const [navActive, setNavActive] = useState(false);
   const [followHeading, setFollowHeading] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [activeLegIndex, setActiveLegIndex] = useState(0);
+  const [gatewayAnnouncement, setGatewayAnnouncement] = useState<string | null>(null);
   const [remainingDistanceMeters, setRemainingDistanceMeters] = useState<number | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
   const [liveWarning, setLiveWarning] = useState<string | null>(null);
@@ -197,14 +197,10 @@ export function PublicMapPage() {
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const offRouteCountRef = useRef(0);
+  const activeLegIndexRef = useRef(0);
+  const lastRerouteAtRef = useRef(0);
   const placesRequestSeqRef = useRef(0);
   const sessionTokenRef = useRef<unknown | null>(null);
-
-  useEffect(() => {
-    return subscribeGooglePlacesCapability((nextState) => {
-      setPlacesCapability(nextState);
-    });
-  }, []);
 
   useEffect(() => {
     if (tourParam) {
@@ -338,7 +334,7 @@ export function PublicMapPage() {
             setSelectedGooglePlace(lookup.place);
             setSelectedId('');
             setSearchScope('around');
-            setPanelMode('preview');
+            setPanelMode(dirs ? 'directions' : 'preview');
           } else {
             setUrlBoundaryNotice(
               lookup.blockedReason ??
@@ -604,6 +600,20 @@ export function PublicMapPage() {
     );
   }, [bundle]);
 
+  const availableGooglePlaces = useMemo(() => {
+    const map = new Map<string, CommunityGooglePlaceCandidate>();
+    for (const p of communityResults) {
+      if (p.insideApprovedBoundary) map.set(p.placeId, p);
+    }
+    if (selectedGooglePlace?.insideApprovedBoundary) {
+      map.set(selectedGooglePlace.placeId, selectedGooglePlace);
+    }
+    if (startGooglePlace?.insideApprovedBoundary) {
+      map.set(startGooglePlace.placeId, startGooglePlace);
+    }
+    return Array.from(map.values());
+  }, [communityResults, selectedGooglePlace, startGooglePlace]);
+
   const startPlaceOptions = useMemo(() => {
     if (!bundle) return [];
     const q = startSearchQuery.trim();
@@ -667,6 +677,8 @@ export function PublicMapPage() {
     setFollowHeading(false);
     setLiveWarning(null);
     offRouteCountRef.current = 0;
+    activeLegIndexRef.current = 0;
+    setActiveLegIndex(0);
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -681,6 +693,7 @@ export function PublicMapPage() {
     setRouteResult(null);
     setRouteStatusMessage(null);
     setActiveStartLocationId(null);
+    setGatewayAnnouncement(null);
     setArrived(false);
     setArrivalConfirmed(false);
     setRemainingDistanceMeters(null);
@@ -689,28 +702,33 @@ export function PublicMapPage() {
 
   const computeRoute = useCallback(
     async (explicitGps?: { latitude: number; longitude: number; accuracyMeters: number }) => {
-      const targetLoc = selectedLocation ?? bundle?.locations[0] ?? null;
-      if (!targetLoc || !graphBundle) {
-        setRouteStatusMessage('Select a destination campus place first.');
+      if (!graphBundle) {
+        setRouteStatusMessage('Navigation network is still loading. Please try again.');
         return;
       }
-      if (!selectedLocation && targetLoc) {
+
+      const targetGoogle = selectedGooglePlace;
+      const targetLoc = !targetGoogle ? (selectedLocation ?? bundle?.locations[0] ?? null) : null;
+
+      if (!targetGoogle && !targetLoc) {
+        setRouteStatusMessage('Select a destination campus or community place first.');
+        return;
+      }
+
+      if (!targetGoogle && !selectedLocation && targetLoc) {
         setSelectedId(targetLoc.id);
       }
+
+      setRouteComputing(true);
       setRouteStatusMessage(null);
+      setGatewayAnnouncement(null);
       setArrived(false);
       setArrivalConfirmed(false);
       offRouteCountRef.current = 0;
+      activeLegIndexRef.current = 0;
+      setActiveLegIndex(0);
 
-      const destNodeIds = getNodesForLocation(targetLoc);
-      if (destNodeIds.length === 0) {
-        setRouteResult(null);
-        setActiveStartLocationId(null);
-        setRouteStatusMessage('A walking route to this place has not been mapped yet.');
-        return;
-      }
-
-      let candidateStartNodeIds: string[] = [];
+      let originEndpoint: HybridRouteEndpoint | null = null;
       let resolvedStartLocId: string | null = null;
 
       if (startChoiceType === 'gps') {
@@ -725,24 +743,15 @@ export function PublicMapPage() {
                   settleWaitMs: 1200,
                 })
               : await gps.captureSingleReading(true));
-          const match = matchUserPositionToNetwork(
-            { latitude: reading.latitude, longitude: reading.longitude },
-            reading.accuracyMeters,
-            graphBundle.nodes,
-            graphBundle.edges,
-            networkToleranceMeters,
-            gpsPolicy.publicMatchMaxAccuracyMeters,
-          );
-          if (!match.matched || !match.nearestNode) {
-            setRouteResult(null);
-            setActiveStartLocationId(null);
-            setRouteStatusMessage(
-              match.reason || 'A walking route from your current spot has not been mapped yet.',
-            );
-            return;
-          }
-          candidateStartNodeIds = [match.nearestNode.id];
+          originEndpoint = {
+            kind: 'gps',
+            label: 'Your current location',
+            latitude: reading.latitude,
+            longitude: reading.longitude,
+            accuracyMeters: reading.accuracyMeters,
+          };
         } catch {
+          setRouteComputing(false);
           setRouteResult(null);
           setActiveStartLocationId(null);
           setRouteStatusMessage(
@@ -751,51 +760,132 @@ export function PublicMapPage() {
           return;
         }
       } else if (startChoiceType === 'main_gate') {
-        resolvedStartLocId = mainGateLocation?.id ?? null;
-        candidateStartNodeIds = getNodesForLocation(mainGateLocation);
+        if (
+          !mainGateLocation ||
+          mainGateLocation.latitude === null ||
+          mainGateLocation.longitude === null
+        ) {
+          setRouteComputing(false);
+          setRouteResult(null);
+          setActiveStartLocationId(null);
+          setRouteStatusMessage('Main Gate location coordinates have not been verified yet.');
+          return;
+        }
+        resolvedStartLocId = mainGateLocation.id;
+        originEndpoint = {
+          kind:
+            mainGateLocation.coverage_scope === 'community'
+              ? 'verified_community_location'
+              : 'campus_location',
+          label: mainGateLocation.name,
+          latitude: mainGateLocation.latitude,
+          longitude: mainGateLocation.longitude,
+          locationId: mainGateLocation.id,
+          nodeIds: getNodesForLocation(mainGateLocation),
+        };
+      } else if (startGooglePlace) {
+        originEndpoint = {
+          kind: 'google_place',
+          placeId: startGooglePlace.placeId,
+          label: startGooglePlace.name,
+          latitude: startGooglePlace.latitude,
+          longitude: startGooglePlace.longitude,
+          formattedAddress: startGooglePlace.formattedAddress,
+        };
       } else {
         const startLoc = bundle?.locations.find((l) => l.id === startLocationId) ?? null;
-        resolvedStartLocId = startLoc?.id ?? null;
-        candidateStartNodeIds = getNodesForLocation(startLoc);
+        if (!startLoc || startLoc.latitude === null || startLoc.longitude === null) {
+          setRouteComputing(false);
+          setRouteResult(null);
+          setActiveStartLocationId(null);
+          setRouteStatusMessage('Choose a valid starting building, gate, or community place.');
+          return;
+        }
+        resolvedStartLocId = startLoc.id;
+        originEndpoint = {
+          kind:
+            startLoc.coverage_scope === 'community'
+              ? 'verified_community_location'
+              : 'campus_location',
+          label: startLoc.name,
+          latitude: startLoc.latitude,
+          longitude: startLoc.longitude,
+          locationId: startLoc.id,
+          nodeIds: getNodesForLocation(startLoc),
+        };
       }
 
-      if (candidateStartNodeIds.length === 0) {
-        setRouteResult(null);
-        setActiveStartLocationId(null);
-        setRouteStatusMessage('A walking route to this place has not been mapped yet.');
-        return;
-      }
+      const destEndpoint: HybridRouteEndpoint = targetGoogle
+        ? {
+            kind: 'google_place',
+            placeId: targetGoogle.placeId,
+            label: targetGoogle.name,
+            latitude: targetGoogle.latitude,
+            longitude: targetGoogle.longitude,
+            formattedAddress: targetGoogle.formattedAddress,
+          }
+        : {
+            kind:
+              targetLoc!.coverage_scope === 'community'
+                ? 'verified_community_location'
+                : 'campus_location',
+            label: targetLoc!.name,
+            latitude: targetLoc!.latitude ?? 0,
+            longitude: targetLoc!.longitude ?? 0,
+            locationId: targetLoc!.id,
+            nodeIds: getNodesForLocation(targetLoc),
+          };
 
-      const calculated = findBestRouteBetweenNodes(
-        graphBundle.nodes,
-        graphBundle.edges,
-        candidateStartNodeIds,
-        destNodeIds,
-        {
+      const calculated = await computeHybridWalkingRoute({
+        origin: originEndpoint,
+        destination: destEndpoint,
+        nodes: graphBundle.nodes,
+        edges: graphBundle.edges,
+        gateways: graphBundle.gateways ?? [],
+        locations: bundle?.locations,
+        entrances: graphBundle.entrances,
+        communityBoundaryGeoJson: bundle?.communityDiscoveryOperational
+          ? bundle.communityBoundary?.boundary_geojson ?? null
+          : null,
+        communityRoutingEnabled: bundle?.settings?.community_discovery_enabled ?? true,
+        options: {
           stepFreeOnly,
           preferCovered,
           walkingSpeedMps,
           activeClosedEdgeIds: graphBundle.activeClosedEdgeIds,
         },
-      );
+      });
 
+      setRouteComputing(false);
       setRouteResult(calculated);
+
       if (!calculated.found) {
         setActiveStartLocationId(null);
-        setRouteStatusMessage('A walking route to this place has not been mapped yet.');
+        setRouteStatusMessage(
+          calculated.reason ?? 'A walking route to this place is currently unavailable.',
+        );
       } else {
         setActiveStartLocationId(resolvedStartLocId);
         setRemainingDistanceMeters(calculated.totalDistanceMeters);
         setRemainingSeconds(calculated.estimatedWalkingSeconds);
+        if (
+          calculated.requiresGoogleBasemap &&
+          !mapProviderMode.startsWith('google_') &&
+          APP_ENV_CONFIG.googleMaps.isConfigured
+        ) {
+          setMapProviderMode('google_roadmap');
+        }
       }
     },
     [
+      selectedGooglePlace,
       selectedLocation,
       bundle,
       graphBundle,
       getNodesForLocation,
       startChoiceType,
       mainGateLocation,
+      startGooglePlace,
       startLocationId,
       gps,
       networkToleranceMeters,
@@ -803,6 +893,7 @@ export function PublicMapPage() {
       stepFreeOnly,
       preferCovered,
       walkingSpeedMps,
+      mapProviderMode,
     ],
   );
 
@@ -812,37 +903,53 @@ export function PublicMapPage() {
     setArrived(false);
     setArrivalConfirmed(false);
     offRouteCountRef.current = 0;
+    activeLegIndexRef.current = 0;
+    setActiveLegIndex(0);
+    setGatewayAnnouncement(null);
 
     if (routeResult.instructions[0]) {
       speakInstruction(routeResult.instructions[0].text);
     }
 
+    const activeDestinationName =
+      selectedGooglePlace?.name ?? selectedLocation?.name ?? 'your destination';
+
     gps.startWatching((reading) => {
-      const progress = evaluateLiveNavigationProgress({
+      const progress = evaluateHybridLiveNavigationProgress({
         userPosition: { latitude: reading.latitude, longitude: reading.longitude },
         accuracyMeters: reading.accuracyMeters,
         route: routeResult,
+        activeLegIndex: activeLegIndexRef.current,
         consecutiveOffRouteCount: offRouteCountRef.current,
+        lastRerouteTimestampMs: lastRerouteAtRef.current,
         arrivalRadiusMeters,
         arrivalMaxAccuracyMeters: gpsPolicy.arrivalMaxAccuracyMeters,
-        walkingSpeedMps,
       });
 
       offRouteCountRef.current = progress.nextOffRouteCount;
+      if (progress.activeLegIndex !== activeLegIndexRef.current) {
+        activeLegIndexRef.current = progress.activeLegIndex;
+        setActiveLegIndex(progress.activeLegIndex);
+      }
+
+      if (progress.gatewayTransitionAnnounced && progress.announcement) {
+        setGatewayAnnouncement(progress.announcement);
+        speakInstruction(progress.announcement);
+      }
+
       setRemainingDistanceMeters(progress.remainingDistanceMeters);
       setRemainingSeconds(progress.remainingSeconds);
       setLiveWarning(progress.progressWarning);
 
-      if (progress.arrived) {
+      if (progress.arrivedAtDestination) {
         setArrived(true);
         stopLiveNavigation();
-        speakInstruction(
-          `You have arrived at ${selectedLocation?.name ?? 'your destination'}.`,
-        );
+        speakInstruction(`You have arrived at ${activeDestinationName}.`);
         return;
       }
 
-      if (progress.shouldReroute) {
+      if (progress.shouldTriggerReroute) {
+        lastRerouteAtRef.current = Date.now();
         setLiveWarning('You stepped off the walkway. Updating your route...');
         void computeRoute({
           latitude: reading.latitude,
@@ -967,14 +1074,61 @@ export function PublicMapPage() {
 
   const handleOpenDirections = (locOverride?: PublicLocationRecord | null) => {
     if (locOverride) {
+      setSelectedGooglePlace(null);
       setSelectedId(locOverride.id);
       setSearchParams({ location: locOverride.slug, directions: '1' }, { replace: true });
-    } else if (!selectedId && bundle && bundle.locations.length > 0) {
+    } else if (!selectedId && !selectedGooglePlace && bundle && bundle.locations.length > 0) {
       setSelectedId(bundle.locations[0].id);
     }
     setSearchDropdownOpen(false);
     setPanelMode('directions');
     setMobileSheetExpanded(true);
+  };
+
+  const handleOpenDirectionsForGooglePlace = (place: CommunityGooglePlaceCandidate) => {
+    setSelectedId('');
+    setSelectedGooglePlace(place);
+    setSearchDropdownOpen(false);
+    setPanelMode('directions');
+    setMobileSheetExpanded(true);
+    setSearchParams({ placeId: place.placeId, directions: '1' }, { replace: true });
+  };
+
+  const handleSelectDirectionDestination = (value: string) => {
+    if (!value) {
+      setSelectedId('');
+      setSelectedGooglePlace(null);
+      clearRoute();
+      return;
+    }
+    if (value.startsWith('gplace:')) {
+      const placeId = value.slice('gplace:'.length);
+      const found = availableGooglePlaces.find((p) => p.placeId === placeId) ?? null;
+      if (found) {
+        setSelectedId('');
+        setSelectedGooglePlace(found);
+        clearRoute();
+      }
+      return;
+    }
+    handleSelectLocation(value, 'directions');
+  };
+
+  const handleSelectDirectionOrigin = (value: string) => {
+    if (!value) {
+      setStartLocationId('');
+      setStartGooglePlace(null);
+      return;
+    }
+    if (value.startsWith('gplace:')) {
+      const placeId = value.slice('gplace:'.length);
+      const found = availableGooglePlaces.find((p) => p.placeId === placeId) ?? null;
+      setStartGooglePlace(found);
+      setStartLocationId('');
+      return;
+    }
+    setStartGooglePlace(null);
+    setStartLocationId(value);
   };
 
   const handleSwapEndpoints = () => {
@@ -984,16 +1138,36 @@ export function PublicMapPage() {
       );
       return;
     }
-    const oldStartId =
+
+    const oldStartLocId =
       startChoiceType === 'main_gate' ? mainGateLocation?.id ?? '' : startLocationId;
-    const oldDestId = selectedLocation?.id ?? '';
-    if (!oldStartId || !oldDestId) {
+    const oldStartGoogle = startChoiceType === 'other' ? startGooglePlace : null;
+
+    const oldDestLocId = selectedLocation?.id ?? '';
+    const oldDestGoogle = selectedGooglePlace;
+
+    if ((!oldStartLocId && !oldStartGoogle) || (!oldDestLocId && !oldDestGoogle)) {
       setRouteStatusMessage('Select both a starting place and destination to swap.');
       return;
     }
+
     setStartChoiceType('other');
-    setStartLocationId(oldDestId);
-    setSelectedId(oldStartId);
+    if (oldDestGoogle) {
+      setStartGooglePlace(oldDestGoogle);
+      setStartLocationId('');
+    } else {
+      setStartGooglePlace(null);
+      setStartLocationId(oldDestLocId);
+    }
+
+    if (oldStartGoogle) {
+      setSelectedGooglePlace(oldStartGoogle);
+      setSelectedId('');
+    } else {
+      setSelectedGooglePlace(null);
+      setSelectedId(oldStartLocId);
+    }
+
     clearRoute();
   };
 
@@ -1067,9 +1241,24 @@ export function PublicMapPage() {
         };
       });
 
-    // Licensing guard: ONLY overlay unverified Google Places API markers onto Google basemaps
-    if (!isGoogleMapBasemapActive || searchScope === 'campus') {
-      return baseMarkers;
+    const activeRouteMarkers: MapMarkerItem[] = [...baseMarkers];
+
+    if (routeResult?.found && routeResult.gateway) {
+      activeRouteMarkers.push({
+        id: 'active-route-gateway',
+        name: routeResult.gateway.name,
+        subtitle: 'Campus Gateway Transition',
+        latitude: routeResult.gateway.latitude,
+        longitude: routeResult.gateway.longitude,
+        kind: 'gateway',
+        isSelected: true,
+        sourceProvider: 'uat',
+      });
+    }
+
+    // Licensing guard: ONLY overlay Google Places markers onto Google basemaps
+    if (!isGoogleMapBasemapActive || (searchScope === 'campus' && !routeResult?.found)) {
+      return activeRouteMarkers;
     }
 
     const googleMarkers: MapMarkerItem[] = communityResults
@@ -1081,6 +1270,12 @@ export function PublicMapPage() {
         latitude: place.latitude,
         longitude: place.longitude,
         isSelected: selectedGooglePlace?.placeId === place.placeId,
+        routeRole:
+          routeResult?.found && selectedGooglePlace?.placeId === place.placeId
+            ? 'destination'
+            : routeResult?.found && startGooglePlace?.placeId === place.placeId
+              ? 'start'
+              : undefined,
         categoryName: place.primaryTypeLabel ?? 'Landmark',
         categorySlug: place.aroundCategory,
         isNearby: true,
@@ -1099,6 +1294,7 @@ export function PublicMapPage() {
         latitude: selectedGooglePlace.latitude,
         longitude: selectedGooglePlace.longitude,
         isSelected: true,
+        routeRole: routeResult?.found ? 'destination' : undefined,
         categoryName: selectedGooglePlace.primaryTypeLabel ?? 'Landmark',
         categorySlug: selectedGooglePlace.aroundCategory,
         isNearby: true,
@@ -1106,7 +1302,27 @@ export function PublicMapPage() {
       });
     }
 
-    return [...baseMarkers, ...googleMarkers];
+    if (
+      startGooglePlace &&
+      startGooglePlace.insideApprovedBoundary &&
+      !googleMarkers.some((m) => m.id === `gplace:${startGooglePlace.placeId}`)
+    ) {
+      googleMarkers.push({
+        id: `gplace:${startGooglePlace.placeId}`,
+        name: startGooglePlace.name,
+        subtitle: startGooglePlace.primaryTypeLabel ?? 'Community Place',
+        latitude: startGooglePlace.latitude,
+        longitude: startGooglePlace.longitude,
+        isSelected: false,
+        routeRole: routeResult?.found ? 'start' : undefined,
+        categoryName: startGooglePlace.primaryTypeLabel ?? 'Landmark',
+        categorySlug: startGooglePlace.aroundCategory,
+        isNearby: true,
+        sourceProvider: 'google_places',
+      });
+    }
+
+    return [...activeRouteMarkers, ...googleMarkers];
   }, [
     filteredLocations,
     selectedLocation,
@@ -1116,6 +1332,7 @@ export function PublicMapPage() {
     searchScope,
     communityResults,
     selectedGooglePlace,
+    startGooglePlace,
   ]);
 
   const polylines: MapPolylineItem[] = useMemo(() => {
@@ -1129,19 +1346,52 @@ export function PublicMapPage() {
           color: '#39865F',
           weight: 2.5,
           opacity: 0.35,
+          sourceProvider: 'uat',
         });
       }
     }
-    if (routeResult?.found && routeResult.polyline.length >= 2) {
-      lines.push({
-        id: 'active-walking-route',
-        coords: routeResult.polyline,
-        color: '#205A3E',
-        weight: 6,
-        opacity: 0.96,
-        label: 'Your walking route',
-      });
+
+    if (routeResult?.found) {
+      if (routeResult.campusPolyline.length >= 2) {
+        lines.push({
+          id: 'hybrid-campus-leg',
+          coords: routeResult.campusPolyline,
+          color: '#205A3E',
+          weight: 6,
+          opacity: 0.96,
+          label: 'Verified UAT campus route',
+          sourceProvider: 'uat',
+        });
+      }
+
+      const gatewayLeg = routeResult.legs.find((l) => l.kind === 'gateway_transition');
+      if (gatewayLeg && gatewayLeg.polyline.length >= 2) {
+        lines.push({
+          id: 'hybrid-gateway-transition',
+          coords: gatewayLeg.polyline,
+          color: '#B45309',
+          weight: 4.5,
+          dashed: true,
+          opacity: 0.92,
+          label: routeResult.gateway?.name ?? 'Campus gateway transition',
+          sourceProvider: 'uat',
+        });
+      }
+
+      if (routeResult.communityPolyline.length >= 2) {
+        lines.push({
+          id: 'hybrid-community-google-leg',
+          coords: routeResult.communityPolyline,
+          color: '#1D4ED8',
+          weight: 5.5,
+          dashed: true,
+          opacity: 0.95,
+          label: 'Toru-Orua walking leg (Google Maps)',
+          sourceProvider: 'google_routes',
+        });
+      }
     }
+
     return lines;
   }, [graphBundle, routeResult]);
 
@@ -1280,17 +1530,32 @@ export function PublicMapPage() {
                   className="min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm"
                 />
                 <select
-                  value={startLocationId}
-                  onChange={(e) => setStartLocationId(e.target.value)}
+                  value={
+                    startGooglePlace
+                      ? `gplace:${startGooglePlace.placeId}`
+                      : startLocationId
+                  }
+                  onChange={(e) => handleSelectDirectionOrigin(e.target.value)}
                   aria-label="Choose starting place"
                   className="min-h-[40px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] px-3 text-sm bg-white"
                 >
                   <option value="">Choose starting place...</option>
-                  {startPlaceOptions.map((loc) => (
-                    <option key={loc.id} value={loc.id}>
-                      {loc.name}
-                    </option>
-                  ))}
+                  <optgroup label="Verified UAT Campus & Community">
+                    {startPlaceOptions.map((loc) => (
+                      <option key={loc.id} value={loc.id}>
+                        {loc.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {availableGooglePlaces.length > 0 ? (
+                    <optgroup label="Toru-Orua Community (Google)">
+                      {availableGooglePlaces.map((p) => (
+                        <option key={`gplace:${p.placeId}`} value={`gplace:${p.placeId}`}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null}
                 </select>
               </div>
             ) : null}
@@ -1304,6 +1569,25 @@ export function PublicMapPage() {
             >
               2. Where are you going?
             </label>
+            {selectedGooglePlace ? (
+              <div className="flex items-center justify-between gap-2 rounded-[var(--radius-control)] border border-[#1D4ED8]/30 bg-blue-50/70 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="font-bold text-[#17231E] truncate">
+                    {selectedGooglePlace.name}
+                  </p>
+                  <p className="text-[11px] text-[#1D4ED8] truncate">
+                    {selectedGooglePlace.sourceLabel}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectDirectionDestination('')}
+                  className="text-[11px] font-semibold text-[#43554D] hover:underline cursor-pointer shrink-0"
+                >
+                  Change
+                </button>
+              </div>
+            ) : null}
             <input
               id="public-destination-search"
               type="search"
@@ -1314,23 +1598,38 @@ export function PublicMapPage() {
             />
             <select
               aria-label="Choose destination place"
-              value={selectedLocation?.id ?? ''}
-              onChange={(e) => handleSelectLocation(e.target.value, 'directions')}
+              value={
+                selectedGooglePlace
+                  ? `gplace:${selectedGooglePlace.placeId}`
+                  : selectedLocation?.id ?? ''
+              }
+              onChange={(e) => handleSelectDirectionDestination(e.target.value)}
               className="min-h-[42px] w-full rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-sm text-[#17231E]"
             >
               <option value="">Select destination...</option>
-              {destinationMatches.length === 0 ? (
-                <option value="" disabled>
-                  No matching campus places
-                </option>
-              ) : (
-                destinationMatches.map((loc) => (
-                  <option key={loc.id} value={loc.id}>
-                    {loc.name}
-                    {loc.department_name ? ` — ${loc.department_name}` : ''}
+              <optgroup label="Verified UAT Campus & Community">
+                {destinationMatches.length === 0 ? (
+                  <option value="" disabled>
+                    No matching campus places
                   </option>
-                ))
-              )}
+                ) : (
+                  destinationMatches.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name}
+                      {loc.department_name ? ` — ${loc.department_name}` : ''}
+                    </option>
+                  ))
+                )}
+              </optgroup>
+              {availableGooglePlaces.length > 0 ? (
+                <optgroup label="Toru-Orua Community Places (Google)">
+                  {availableGooglePlaces.map((p) => (
+                    <option key={`gplace:${p.placeId}`} value={`gplace:${p.placeId}`}>
+                      {p.name}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
             </select>
           </div>
 
@@ -1356,12 +1655,17 @@ export function PublicMapPage() {
           <button
             type="button"
             data-tour-target="public-directions-action"
-            disabled={!selectedLocation && (bundle?.locations.length ?? 0) === 0}
+            disabled={
+              routeComputing ||
+              (!selectedLocation &&
+                !selectedGooglePlace &&
+                (bundle?.locations.length ?? 0) === 0)
+            }
             onClick={() => void computeRoute()}
             className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-[var(--radius-control)] bg-[#205A3E] px-4 text-sm font-semibold text-white hover:bg-[#184730] disabled:opacity-50 cursor-pointer"
           >
             <Navigation className="h-4 w-4" aria-hidden="true" />
-            <span>Get Walking Directions</span>
+            <span>{routeComputing ? 'Calculating Route...' : 'Get Walking Directions'}</span>
           </button>
 
           {routeStatusMessage ? (
@@ -1410,6 +1714,62 @@ export function PublicMapPage() {
                 </span>
               </div>
 
+              {routeResult.requiresGoogleBasemap ? (
+                <p className="rounded-lg border border-[#DCE5DF] bg-[#F3F7F4] px-2.5 py-2 text-xs font-medium text-[#17231E]">
+                  {routeResult.journeySummary}
+                </p>
+              ) : null}
+
+              {routeResult.requiresGoogleBasemap && !isGoogleMapBasemapActive ? (
+                <div
+                  role="status"
+                  className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950"
+                >
+                  <p>
+                    Off-campus walking geometry (&copy; Google Maps) is hidden while viewing
+                    OpenStreetMap or Campus Only mode. Switch to Google Maps to display the
+                    Toru-Orua walking leg.
+                  </p>
+                  {APP_ENV_CONFIG.googleMaps.isConfigured ? (
+                    <button
+                      type="button"
+                      onClick={() => setMapProviderMode('google_roadmap')}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white hover:bg-[#184730] cursor-pointer"
+                    >
+                      <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Switch to Google Maps</span>
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {routeResult.gateway ? (
+                <div className="flex items-center gap-2.5 rounded-xl border border-[#B45309]/30 bg-amber-50/70 p-2.5 text-xs">
+                  {routeResult.gateway.photoUrl ? (
+                    <img
+                      src={routeResult.gateway.photoUrl}
+                      alt={routeResult.gateway.name}
+                      className="h-10 w-10 rounded-lg object-cover shrink-0 border border-[#DCE5DF]"
+                    />
+                  ) : (
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#B45309] text-white">
+                      <DoorOpen className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-bold text-[#17231E] truncate">
+                      Gateway: {routeResult.gateway.name}
+                    </p>
+                    <p className="text-[11px] text-[#43554D]">
+                      {routeResult.gateway.isStepFree
+                        ? 'Step-free campus access'
+                        : 'Pedestrian gate passage'}
+                      {routeResult.gateway.notes ? ` · ${routeResult.gateway.notes}` : ''}
+                    </p>
+                  </div>
+                </div>
+              ) : null}
+
               {!navActive ? (
                 <button
                   type="button"
@@ -1421,13 +1781,27 @@ export function PublicMapPage() {
                 </button>
               ) : null}
 
-              <ol className="max-h-48 space-y-1.5 overflow-y-auto pr-1 text-xs">
+              <ol className="max-h-52 space-y-1.5 overflow-y-auto pr-1 text-xs">
                 {routeResult.instructions.map((step) => (
                   <li
                     key={step.stepNumber}
-                    className="rounded-lg bg-[#F3F7F4] px-2.5 py-2 text-[#17231E]"
+                    className={`rounded-lg px-2.5 py-2 text-[#17231E] border ${
+                      step.legKind === 'google_walking'
+                        ? 'border-blue-100 bg-blue-50/50'
+                        : step.legKind === 'gateway_transition'
+                          ? 'border-amber-200 bg-amber-50/60'
+                          : 'border-transparent bg-[#F3F7F4]'
+                    }`}
                   >
-                    <span className="font-semibold text-[#205A3E]">
+                    <span
+                      className={`font-semibold ${
+                        step.legKind === 'google_walking'
+                          ? 'text-[#1D4ED8]'
+                          : step.legKind === 'gateway_transition'
+                            ? 'text-[#B45309]'
+                            : 'text-[#205A3E]'
+                      }`}
+                    >
                       {step.stepNumber}.
                     </span>{' '}
                     {step.text}{' '}
@@ -1439,6 +1813,28 @@ export function PublicMapPage() {
                   </li>
                 ))}
               </ol>
+
+              {routeResult.warnings.length > 0 || routeResult.accessibilityNotice ? (
+                <div className="space-y-1.5 rounded-xl border border-[#DCE5DF] bg-[#F3F7F4] p-2.5 text-[11px] text-[#43554D]">
+                  {routeResult.warnings.map((w, i) => (
+                    <p key={i} className="flex items-start gap-1.5">
+                      <Info className="h-3.5 w-3.5 text-[#1D4ED8] shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{w}</span>
+                    </p>
+                  ))}
+                  {routeResult.accessibilityNotice ? (
+                    <p className="flex items-start gap-1.5">
+                      <Accessibility className="h-3.5 w-3.5 text-[#43554D] shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{routeResult.accessibilityNotice}</span>
+                    </p>
+                  ) : null}
+                  {routeResult.attributionText ? (
+                    <p className="font-medium text-[#61736B]">
+                      {routeResult.attributionText}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
 
@@ -1450,7 +1846,10 @@ export function PublicMapPage() {
                     <div className="flex items-center gap-2 text-[#205A3E]">
                       <CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" />
                       <h3 className="text-sm font-bold">
-                        Arrived at {selectedLocation?.name}
+                        Arrived at{' '}
+                        {selectedGooglePlace?.name ??
+                          selectedLocation?.name ??
+                          'your destination'}
                       </h3>
                     </div>
                     {selectedLocation?.primary_photo_url ? (
@@ -1463,6 +1862,10 @@ export function PublicMapPage() {
                     {selectedLocation?.entrance_instructions ? (
                       <p className="text-xs text-[#17231E]">
                         <strong>Entrance:</strong> {selectedLocation.entrance_instructions}
+                      </p>
+                    ) : selectedGooglePlace?.formattedAddress ? (
+                      <p className="text-xs text-[#17231E]">
+                        <strong>Address:</strong> {selectedGooglePlace.formattedAddress}
                       </p>
                     ) : null}
                     {!arrivalConfirmed ? (
@@ -1484,7 +1887,12 @@ export function PublicMapPage() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#205A3E]">
                         <Footprints className="h-4 w-4" aria-hidden="true" />
-                        <span>Walking to {selectedLocation?.name}</span>
+                        <span>
+                          Walking to{' '}
+                          {selectedGooglePlace?.name ??
+                            selectedLocation?.name ??
+                            'destination'}
+                        </span>
                       </span>
                       <button
                         type="button"
@@ -1499,6 +1907,22 @@ export function PublicMapPage() {
                         <span>{voiceEnabled ? 'Voice On' : 'Voice Off'}</span>
                       </button>
                     </div>
+
+                    {routeResult && routeResult.legs.length > 1 ? (
+                      <p className="text-[11px] font-semibold text-[#43554D]">
+                        Leg {activeLegIndex + 1} of {routeResult.legs.length}:{' '}
+                        {routeResult.legs[activeLegIndex]?.label}
+                      </p>
+                    ) : null}
+
+                    {gatewayAnnouncement ? (
+                      <div
+                        role="status"
+                        className="rounded-md border border-[#39865F]/40 bg-[#E6EFE9] px-2.5 py-1.5 text-xs font-semibold text-[#205A3E]"
+                      >
+                        {gatewayAnnouncement}
+                      </div>
+                    ) : null}
 
                     <p className="text-base font-bold tabular-nums text-[#17231E]">
                       {remainingDistanceMeters !== null
@@ -1812,19 +2236,24 @@ export function PublicMapPage() {
             </div>
           ) : null}
 
-          <div className="rounded-xl border border-[#DCE5DF] bg-[#F3F7F4] p-3 text-xs text-[#43554D]">
-            Off-campus routing to external Toru-Orua places uses Google Maps directly. UAT campus walking routes remain available for verified university locations.
-          </div>
-
           <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => handleOpenDirectionsForGooglePlace(selectedGooglePlace)}
+              className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white hover:bg-[#184730] cursor-pointer"
+            >
+              <Navigation className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Directions</span>
+            </button>
+
             {selectedGooglePlace.googleMapsUri ? (
               <a
                 href={selectedGooglePlace.googleMapsUri}
                 target="_blank"
                 rel="noreferrer"
-                className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-control)] bg-[#205A3E] px-3 text-xs font-semibold text-white hover:bg-[#184730]"
+                className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-[var(--radius-control)] border border-[#C3D2C8] bg-white px-3 text-xs font-semibold text-[#17231E] hover:bg-[#F3F7F4]"
               >
-                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                <ExternalLink className="h-3.5 w-3.5 text-[#205A3E]" aria-hidden="true" />
                 <span>Open in Google Maps</span>
               </a>
             ) : null}
@@ -2070,7 +2499,15 @@ export function PublicMapPage() {
                 }
               : null
           }
-          fitCoords={routeResult?.found ? routeResult.polyline : null}
+          fitCoords={
+            routeResult?.found
+              ? isGoogleMapBasemapActive
+                ? routeResult.combinedPolyline
+                : routeResult.campusPolyline.length >= 2
+                  ? routeResult.campusPolyline
+                  : routeResult.combinedPolyline
+              : null
+          }
           onSelectMarker={(id) => handleSelectLocation(id, 'preview')}
           onCenterOnUser={() => void gps.captureSingleReading(true)}
           enabledProviders={bundle?.settings?.enabled_map_providers ?? ['leaflet_osm']}

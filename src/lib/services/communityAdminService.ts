@@ -12,10 +12,8 @@ import type {
   Database,
   Json,
 } from '../supabase/schema.types';
-import {
-  fetchAdminCampusOverview,
-  slugifyValue,
-} from './adminDataService';
+import { slugify } from '../validation/locationValidation';
+import { fetchSettingsAndCampusAdmin } from './adminDataService';
 
 export type CoverageBoundaryRow =
   Database['public']['Tables']['coverage_boundaries']['Row'];
@@ -51,7 +49,7 @@ export async function fetchAdminCommunityBundle(): Promise<AdminCommunityBundle>
   }
 
   try {
-    const overview = await fetchAdminCampusOverview();
+    const overview = await fetchSettingsAndCampusAdmin();
     const campusId = overview.campus?.id ?? null;
 
     const [boundariesRes, curationsRes] = await Promise.all([
@@ -462,7 +460,7 @@ export async function createManualCommunityLocation(params: {
   try {
     const { data: userData } = await supabase.auth.getUser();
     const actorId = userData.user?.id ?? null;
-    const slug = `${slugifyValue(name)}-${Date.now().toString(36).slice(-4)}`;
+    const slug = `${slugify(name) || 'community-place'}-${Date.now().toString(36).slice(-4)}`;
 
     const { data, error } = await supabase
       .from('campus_locations')

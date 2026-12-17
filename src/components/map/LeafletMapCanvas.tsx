@@ -12,11 +12,12 @@ export interface MapMarkerItem {
   longitude: number;
   isSelected?: boolean;
   isDraft?: boolean;
-  kind?: 'location' | 'entrance' | 'checkpoint' | 'node' | 'junction';
+  kind?: 'location' | 'entrance' | 'checkpoint' | 'node' | 'junction' | 'gateway';
   categoryName?: string;
   categorySlug?: string;
   routeRole?: 'start' | 'destination';
   isNearby?: boolean;
+  sourceProvider?: 'uat' | 'google_places';
   footprintGeoJson?: unknown;
 }
 
@@ -28,6 +29,7 @@ export interface MapPolylineItem {
   weight?: number;
   opacity?: number;
   label?: string;
+  sourceProvider?: 'uat' | 'google_routes';
 }
 
 export interface MapUserLocation {
@@ -54,6 +56,8 @@ interface LeafletMapCanvasProps {
   recenterKey?: number;
   heightClassName?: string;
   campusBoundaryGeoJson?: unknown;
+  communityBoundaryGeoJson?: unknown;
+  draftBoundaryVertices?: Array<{ lat: number; lng: number }> | null;
   showBuildingLabels?: boolean;
   onViewportChange?: (viewport: { lat: number; lng: number; zoom: number }) => void;
   zoomInTrigger?: number;
@@ -138,6 +142,17 @@ function createPinIcon(item: MapMarkerItem): L.DivIcon {
       html: `<span style="display:block;width:13px;height:13px;border-radius:4px;background:#39865F;border:2px solid #FFFFFF;box-shadow:0 1px 4px rgba(0,0,0,0.28);"></span>`,
       iconSize: [13, 13],
       iconAnchor: [6.5, 6.5],
+    });
+  }
+
+  if (item.kind === 'gateway') {
+    return L.divIcon({
+      className: 'uat-leaflet-marker',
+      html: `<span style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9999px;background:#B45309;color:#FFFFFF;border:2.5px solid #FFFFFF;box-shadow:0 2px 6px rgba(23,35,30,0.32), 0 0 0 2px rgba(180,83,9,0.28);">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 20V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14"/><path d="M9 20v-7a3 3 0 0 1 6 0v7"/><path d="M3 20h18"/></svg>
+      </span>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14],
     });
   }
 
@@ -228,6 +243,8 @@ export function LeafletMapCanvas({
   recenterKey = 0,
   heightClassName = 'h-[420px] sm:h-[500px]',
   campusBoundaryGeoJson = null,
+  communityBoundaryGeoJson = null,
+  draftBoundaryVertices = null,
   showBuildingLabels = true,
   onViewportChange,
   zoomInTrigger = 0,
@@ -405,19 +422,64 @@ export function LeafletMapCanvas({
     if (!layer) return;
     layer.clearLayers();
 
-    if (isGeoJsonObject(campusBoundaryGeoJson)) {
-      L.geoJSON(campusBoundaryGeoJson, {
+    if (isGeoJsonObject(communityBoundaryGeoJson)) {
+      L.geoJSON(communityBoundaryGeoJson, {
         style: {
-          color: '#205A3E',
+          color: '#1D4ED8',
           weight: 2,
-          dashArray: '6 5',
-          fillColor: '#39865F',
+          dashArray: '8 5',
+          fillColor: '#1D4ED8',
           fillOpacity: 0.04,
         },
       }).addTo(layer);
     }
 
+    if (isGeoJsonObject(campusBoundaryGeoJson)) {
+      L.geoJSON(campusBoundaryGeoJson, {
+        style: {
+          color: '#205A3E',
+          weight: 2.2,
+          dashArray: '6 5',
+          fillColor: '#39865F',
+          fillOpacity: 0.05,
+        },
+      }).addTo(layer);
+    }
+
+    if (draftBoundaryVertices && draftBoundaryVertices.length > 0) {
+      const latLngs = draftBoundaryVertices.map(
+        (pt) => [pt.lat, pt.lng] as [number, number],
+      );
+      if (latLngs.length >= 3) {
+        L.polygon(latLngs, {
+          color: '#B45309',
+          weight: 2.2,
+          dashArray: '5 4',
+          fillColor: '#F59E0B',
+          fillOpacity: 0.14,
+        }).addTo(layer);
+      } else if (latLngs.length === 2) {
+        L.polyline(latLngs, {
+          color: '#B45309',
+          weight: 2.2,
+          dashArray: '5 4',
+        }).addTo(layer);
+      }
+      draftBoundaryVertices.forEach((pt, idx) => {
+        L.circleMarker([pt.lat, pt.lng], {
+          radius: 5,
+          color: '#FFFFFF',
+          weight: 2,
+          fillColor: idx === 0 ? '#ED2637' : '#B45309',
+          fillOpacity: 1,
+        })
+          .bindTooltip(`Vertex ${idx + 1}`, { direction: 'top' })
+          .addTo(layer);
+      });
+    }
+
     for (const item of markers) {
+      if (item.sourceProvider === 'google_places') continue;
       if (isGeoJsonObject(item.footprintGeoJson)) {
         L.geoJSON(item.footprintGeoJson, {
           style: {
@@ -429,15 +491,16 @@ export function LeafletMapCanvas({
         }).addTo(layer);
       }
     }
-  }, [campusBoundaryGeoJson, markers]);
+  }, [campusBoundaryGeoJson, communityBoundaryGeoJson, draftBoundaryVertices, markers]);
 
-  // Polylines with double-stroked high-contrast route casing
+  // Polylines with double-stroked high-contrast route casing (strict Google ToS isolation)
   useEffect(() => {
     const layer = polylineLayerRef.current;
     if (!layer) return;
     layer.clearLayers();
 
     for (const line of polylines) {
+      if (line.sourceProvider === 'google_routes') continue;
       if (line.coords.length < 2) continue;
       const latLngs = line.coords.map(
         (c) => [c.latitude, c.longitude] as [number, number],
@@ -476,7 +539,11 @@ export function LeafletMapCanvas({
     if (!layer) return;
 
     layer.clearLayers();
-    const clustered = clusterMapMarkers(markers, currentZoom);
+    // ToS & licensing separation: unverified Google Places markers are NEVER plotted on OpenStreetMap or Campus-Only basemaps
+    const safeLeafletMarkers = markers.filter(
+      (item) => item.sourceProvider !== 'google_places',
+    );
+    const clustered = clusterMapMarkers(safeLeafletMarkers, currentZoom);
 
     let permanentLabelsRendered = 0;
     const labelPoints: Array<{ x: number; y: number }> = [];

@@ -716,6 +716,7 @@ export async function updateCampusAndSettingsAdmin(params: {
   walkingSpeedMps?: number;
   networkMatchToleranceMeters?: number;
   arrivalRadiusMeters?: number;
+  communityDiscoveryEnabled?: boolean;
   actorUserId: string;
 }): Promise<void> {
   const supabase = requireClient();
@@ -755,6 +756,9 @@ export async function updateCampusAndSettingsAdmin(params: {
           : {}),
         ...(params.arrivalRadiusMeters !== undefined
           ? { arrival_radius_meters: params.arrivalRadiusMeters }
+          : {}),
+        ...(params.communityDiscoveryEnabled !== undefined
+          ? { community_discovery_enabled: params.communityDiscoveryEnabled }
           : {}),
         updated_by: params.actorUserId,
       })

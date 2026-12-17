@@ -61,6 +61,25 @@ export type PathSurfaceType =
   | 'ramp'
   | 'unknown';
 export type EdgeDirectionality = 'bidirectional' | 'forward_only';
+export type CoverageAreaScope = 'campus' | 'community';
+export type BoundaryLifecycleStatus = 'draft' | 'verified' | 'published' | 'archived';
+export type CommunityCurationStatus = 'none' | 'featured' | 'hidden';
+export type CommunityAccuracyFlag =
+  | 'none'
+  | 'inaccurate'
+  | 'outdated'
+  | 'outside_boundary'
+  | 'closed';
+export type GatewayKind =
+  | 'main_gate'
+  | 'pedestrian_gate'
+  | 'entrance_exit'
+  | 'community_connector';
+export type GatewayOperationalStatus =
+  | 'open'
+  | 'restricted'
+  | 'closed'
+  | 'maintenance';
 
 export interface Database {
   public: {
@@ -243,6 +262,8 @@ export interface Database {
           verification_status: VerificationStatus;
           verification_notes: string | null;
           publication_status: PublicationStatus;
+          coverage_scope: CoverageAreaScope;
+          google_place_id: string | null;
           created_by: string | null;
           updated_by: string | null;
           created_at: string;
@@ -275,6 +296,8 @@ export interface Database {
           verification_status?: VerificationStatus;
           verification_notes?: string | null;
           publication_status?: PublicationStatus;
+          coverage_scope?: CoverageAreaScope;
+          google_place_id?: string | null;
           created_by?: string | null;
           updated_by?: string | null;
           created_at?: string;
@@ -307,6 +330,8 @@ export interface Database {
           verification_status?: VerificationStatus;
           verification_notes?: string | null;
           publication_status?: PublicationStatus;
+          coverage_scope?: CoverageAreaScope;
+          google_place_id?: string | null;
           created_by?: string | null;
           updated_by?: string | null;
           created_at?: string;
@@ -476,6 +501,7 @@ export interface Database {
           walking_speed_mps: number;
           network_match_tolerance_meters: number;
           arrival_radius_meters: number;
+          community_discovery_enabled: boolean;
           updated_by: string | null;
           updated_at: string;
         };
@@ -493,6 +519,7 @@ export interface Database {
           walking_speed_mps?: number;
           network_match_tolerance_meters?: number;
           arrival_radius_meters?: number;
+          community_discovery_enabled?: boolean;
           updated_by?: string | null;
           updated_at?: string;
         };
@@ -510,6 +537,7 @@ export interface Database {
           walking_speed_mps?: number;
           network_match_tolerance_meters?: number;
           arrival_radius_meters?: number;
+          community_discovery_enabled?: boolean;
           updated_by?: string | null;
           updated_at?: string;
         };
@@ -998,6 +1026,213 @@ export interface Database {
         };
         Relationships: [];
       };
+      coverage_boundaries: {
+        Row: {
+          id: string;
+          campus_id: string;
+          area_scope: CoverageAreaScope;
+          boundary_name: string;
+          description: string | null;
+          is_official_admin_boundary: boolean;
+          boundary_geojson: Json;
+          status: BoundaryLifecycleStatus;
+          is_discovery_enabled: boolean;
+          version_number: number;
+          verification_notes: string | null;
+          verified_by: string | null;
+          verified_at: string | null;
+          published_by: string | null;
+          published_at: string | null;
+          created_by: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          area_scope: CoverageAreaScope;
+          boundary_name: string;
+          description?: string | null;
+          is_official_admin_boundary?: boolean;
+          boundary_geojson: Json;
+          status?: BoundaryLifecycleStatus;
+          is_discovery_enabled?: boolean;
+          version_number?: number;
+          verification_notes?: string | null;
+          verified_by?: string | null;
+          verified_at?: string | null;
+          published_by?: string | null;
+          published_at?: string | null;
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          area_scope?: CoverageAreaScope;
+          boundary_name?: string;
+          description?: string | null;
+          is_official_admin_boundary?: boolean;
+          boundary_geojson?: Json;
+          status?: BoundaryLifecycleStatus;
+          is_discovery_enabled?: boolean;
+          version_number?: number;
+          verification_notes?: string | null;
+          verified_by?: string | null;
+          verified_at?: string | null;
+          published_by?: string | null;
+          published_at?: string | null;
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      community_place_curations: {
+        Row: {
+          id: string;
+          campus_id: string;
+          google_place_id: string;
+          display_label: string | null;
+          curation_status: CommunityCurationStatus;
+          is_verified_by_uat: boolean;
+          admin_notes: string | null;
+          accuracy_flag: CommunityAccuracyFlag;
+          flag_details: string | null;
+          duplicate_campus_location_id: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          google_place_id: string;
+          display_label?: string | null;
+          curation_status?: CommunityCurationStatus;
+          is_verified_by_uat?: boolean;
+          admin_notes?: string | null;
+          accuracy_flag?: CommunityAccuracyFlag;
+          flag_details?: string | null;
+          duplicate_campus_location_id?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          google_place_id?: string;
+          display_label?: string | null;
+          curation_status?: CommunityCurationStatus;
+          is_verified_by_uat?: boolean;
+          admin_notes?: string | null;
+          accuracy_flag?: CommunityAccuracyFlag;
+          flag_details?: string | null;
+          duplicate_campus_location_id?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      campus_gateways: {
+        Row: {
+          id: string;
+          campus_id: string;
+          location_id: string | null;
+          node_id: string;
+          name: string;
+          slug: string;
+          gateway_kind: GatewayKind;
+          latitude: number;
+          longitude: number;
+          external_access_lat: number | null;
+          external_access_lng: number | null;
+          is_step_free: boolean;
+          is_accessible: boolean;
+          accessibility_notes: string | null;
+          operational_status: GatewayOperationalStatus;
+          verification_status: VerificationStatus;
+          publication_status: PublicationStatus;
+          is_enabled: boolean;
+          photo_url: string | null;
+          admin_notes: string | null;
+          verified_by: string | null;
+          verified_at: string | null;
+          published_by: string | null;
+          published_at: string | null;
+          created_by: string | null;
+          updated_by: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          campus_id: string;
+          location_id?: string | null;
+          node_id: string;
+          name: string;
+          slug: string;
+          gateway_kind?: GatewayKind;
+          latitude: number;
+          longitude: number;
+          external_access_lat?: number | null;
+          external_access_lng?: number | null;
+          is_step_free?: boolean;
+          is_accessible?: boolean;
+          accessibility_notes?: string | null;
+          operational_status?: GatewayOperationalStatus;
+          verification_status?: VerificationStatus;
+          publication_status?: PublicationStatus;
+          is_enabled?: boolean;
+          photo_url?: string | null;
+          admin_notes?: string | null;
+          verified_by?: string | null;
+          verified_at?: string | null;
+          published_by?: string | null;
+          published_at?: string | null;
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          campus_id?: string;
+          location_id?: string | null;
+          node_id?: string;
+          name?: string;
+          slug?: string;
+          gateway_kind?: GatewayKind;
+          latitude?: number;
+          longitude?: number;
+          external_access_lat?: number | null;
+          external_access_lng?: number | null;
+          is_step_free?: boolean;
+          is_accessible?: boolean;
+          accessibility_notes?: string | null;
+          operational_status?: GatewayOperationalStatus;
+          verification_status?: VerificationStatus;
+          publication_status?: PublicationStatus;
+          is_enabled?: boolean;
+          photo_url?: string | null;
+          admin_notes?: string | null;
+          verified_by?: string | null;
+          verified_at?: string | null;
+          published_by?: string | null;
+          published_at?: string | null;
+          created_by?: string | null;
+          updated_by?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: Record<string, never>;
     Functions: {
@@ -1031,6 +1266,20 @@ export interface Database {
         Args: Record<string, never>;
         Returns: Json;
       };
+      publish_coverage_boundary: {
+        Args: {
+          p_boundary_id: string;
+          p_enable_discovery?: boolean;
+        };
+        Returns: Database['public']['Tables']['coverage_boundaries']['Row'];
+      };
+      restore_last_valid_coverage_boundary: {
+        Args: {
+          p_campus_id: string;
+          p_area_scope: CoverageAreaScope;
+        };
+        Returns: Database['public']['Tables']['coverage_boundaries']['Row'];
+      };
     };
     Enums: {
       publication_status: PublicationStatus;
@@ -1046,6 +1295,12 @@ export interface Database {
       navigation_node_type: NavigationNodeType;
       path_surface_type: PathSurfaceType;
       edge_directionality: EdgeDirectionality;
+      coverage_area_scope: CoverageAreaScope;
+      boundary_lifecycle_status: BoundaryLifecycleStatus;
+      community_curation_status: CommunityCurationStatus;
+      community_accuracy_flag: CommunityAccuracyFlag;
+      gateway_kind: GatewayKind;
+      gateway_operational_status: GatewayOperationalStatus;
     };
   };
 }

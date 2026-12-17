@@ -177,7 +177,12 @@ export function ExploreDirectoryPage() {
 
                   <div className="p-5 flex-1 flex flex-col justify-between">
                     <div>
-                      <p className="text-xs font-semibold text-[#39865F]">
+                      <p className="text-[11px] font-semibold text-[#205A3E]">
+                        {loc.coverage_scope === 'community'
+                          ? 'UAT Navigate — Verified Community Location'
+                          : 'UAT Navigate — Verified Campus Location'}
+                      </p>
+                      <p className="mt-0.5 text-xs font-semibold text-[#39865F]">
                         {loc.category_name}
                         {loc.faculty_name ? ` · ${loc.faculty_name}` : ''}
                       </p>

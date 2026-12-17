@@ -87,6 +87,7 @@ export function AdminSettingsPage() {
   const [walkingSpeedMps, setWalkingSpeedMps] = useState('1.35');
   const [networkToleranceMeters, setNetworkToleranceMeters] = useState('35');
   const [arrivalRadiusMeters, setArrivalRadiusMeters] = useState('18');
+  const [communityDiscoveryEnabled, setCommunityDiscoveryEnabled] = useState(true);
 
   const [memberships, setMemberships] = useState<AdminMembershipRow[]>([]);
 
@@ -194,6 +195,7 @@ export function AdminSettingsPage() {
         setWalkingSpeedMps(String(data.settings.walking_speed_mps));
         setNetworkToleranceMeters(String(data.settings.network_match_tolerance_meters));
         setArrivalRadiusMeters(String(data.settings.arrival_radius_meters));
+        setCommunityDiscoveryEnabled(data.settings.community_discovery_enabled !== false);
       }
       setMemberships(data.memberships);
 
@@ -278,6 +280,7 @@ export function AdminSettingsPage() {
         walkingSpeedMps: Number.isFinite(speedNum) && speedNum >= 0.5 ? speedNum : 1.35,
         networkMatchToleranceMeters: Number.isFinite(tolNum) && tolNum >= 10 ? tolNum : 35,
         arrivalRadiusMeters: Number.isFinite(arrNum) && arrNum >= 5 ? arrNum : 18,
+        communityDiscoveryEnabled,
         actorUserId: user.id,
       });
       setNotice('Campus metadata and application settings updated.');
@@ -568,6 +571,26 @@ export function AdminSettingsPage() {
                 </div>
               </div>
 
+              <div className="sm:col-span-2 rounded-[var(--radius-control)] border border-[#DCE5DF] bg-[#F3F7F4] p-3.5">
+                <label className="flex items-start gap-2.5 text-xs text-[#17231E]">
+                  <input
+                    type="checkbox"
+                    disabled={!isSuperAdmin}
+                    checked={communityDiscoveryEnabled}
+                    onChange={(e) => setCommunityDiscoveryEnabled(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-[#C3D2C8] text-[#205A3E]"
+                  />
+                  <span>
+                    <strong className="block font-semibold">
+                      Enable Toru-Orua Community Discovery (Google Places)
+                    </strong>
+                    <span className="mt-0.5 block text-[#43554D]">
+                      Public Around Campus Google Places discovery remains gated until an approved Toru-Orua community polygon is published under Community &amp; Coverage.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
               <div className="sm:col-span-2 border-t border-[#DCE5DF] pt-4">
                 <p className="text-xs font-semibold text-[#17231E]">
                   GPS Quality &amp; Pedestrian Navigation Thresholds
@@ -845,6 +868,7 @@ export function AdminSettingsPage() {
                       onClick={() =>
                         void runDiagnostics({
                           probeGoogleMaps: true,
+                          probeGooglePlaces: true,
                           probeOpenStreetMap: true,
                         })
                       }

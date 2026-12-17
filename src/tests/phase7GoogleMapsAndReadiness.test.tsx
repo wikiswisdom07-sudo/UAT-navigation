@@ -1104,13 +1104,19 @@ describe('Phase 7 — Google Maps Activation, 6 Views, Atomic Graph Split & Read
     envMockState.hasRawKey = true;
 
     const preProbe = await runSupabaseConnectionDiagnostics({ probeGoogleMaps: false });
-    expect(preProbe.detailedChecks).toHaveLength(14);
+    expect(preProbe.detailedChecks).toHaveLength(16);
     expect(
       preProbe.detailedChecks.find((c) => c.id === 'google_maps_configuration')?.status,
     ).toBe('Operational');
     expect(
       preProbe.detailedChecks.find((c) => c.id === 'google_maps_script_init')?.status,
     ).toBe('Requires attention');
+    expect(
+      preProbe.detailedChecks.find((c) => c.id === 'google_places_capability'),
+    ).toBeTruthy();
+    expect(
+      preProbe.detailedChecks.find((c) => c.id === 'google_routes_capability'),
+    ).toBeTruthy();
     expect(JSON.stringify(preProbe)).not.toContain(testKey);
 
     // Case B: Google Maps probe succeeds

@@ -34,6 +34,8 @@ interface GoogleMapCanvasProps {
   recenterKey?: number;
   heightClassName?: string;
   campusBoundaryGeoJson?: unknown;
+  communityBoundaryGeoJson?: unknown;
+  draftBoundaryVertices?: Array<{ lat: number; lng: number }> | null;
   showBuildingLabels?: boolean;
   onViewportChange?: (viewport: { lat: number; lng: number; zoom: number }) => void;
   zoomInTrigger?: number;
@@ -129,6 +131,14 @@ function buildMarkerElement(
     wrapper.innerHTML = `<span style="display:block;width:14px;height:14px;border-radius:9999px;background:#ED2637;border:2.5px solid #FFFFFF;box-shadow:0 1px 4px rgba(0,0,0,0.3);"></span>`;
   } else if (item.kind === 'entrance') {
     wrapper.innerHTML = `<span style="display:block;width:13px;height:13px;border-radius:4px;background:#39865F;border:2px solid #FFFFFF;box-shadow:0 1px 4px rgba(0,0,0,0.28);"></span>`;
+  } else if (item.kind === 'gateway') {
+    wrapper.innerHTML = `<span style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9999px;background:#B45309;color:#FFFFFF;border:2.5px solid #FFFFFF;box-shadow:0 2px 6px rgba(23,35,30,0.32), 0 0 0 2px rgba(180,83,9,0.28);">
+      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 20V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v14"/><path d="M9 20v-7a3 3 0 0 1 6 0v7"/><path d="M3 20h18"/></svg>
+    </span>`;
+  } else if (item.sourceProvider === 'google_places') {
+    wrapper.innerHTML = `<span style="display:flex;align-items:center;justify-content:center;width:25px;height:25px;border-radius:9999px;background:#1D4ED8;color:#FFFFFF;border:2px dashed #FFFFFF;box-shadow:0 2px 6px rgba(23,35,30,0.28), 0 0 0 2px rgba(29,78,216,0.25);">
+      <span style="width:7px;height:7px;border-radius:9999px;background:#FFFFFF;"></span>
+    </span>`;
   } else {
     const spec = getMarkerVisualSpec(item.categoryName, item.categorySlug);
     const bg = isDraft ? '#43554D' : spec.color;
@@ -220,6 +230,8 @@ export function GoogleMapCanvas({
   recenterKey = 0,
   heightClassName = 'h-[420px] sm:h-[500px]',
   campusBoundaryGeoJson = null,
+  communityBoundaryGeoJson = null,
+  draftBoundaryVertices = null,
   showBuildingLabels = true,
   onViewportChange,
   zoomInTrigger = 0,
@@ -413,6 +425,24 @@ export function GoogleMapCanvas({
 
     const handles: OverlayHandle[] = [];
 
+    if (communityBoundaryGeoJson) {
+      const polygons = extractPolygonRingsFromGeoJson(communityBoundaryGeoJson);
+      for (const paths of polygons) {
+        const poly = new gmaps.Polygon({
+          paths,
+          strokeColor: '#1D4ED8',
+          strokeOpacity: 0.72,
+          strokeWeight: 2,
+          fillColor: '#1D4ED8',
+          fillOpacity: 0.05,
+          clickable: false,
+          zIndex: 8,
+          map,
+        });
+        handles.push({ clear: () => poly.setMap(null) });
+      }
+    }
+
     if (campusBoundaryGeoJson) {
       const polygons = extractPolygonRingsFromGeoJson(campusBoundaryGeoJson);
       for (const paths of polygons) {
@@ -420,7 +450,7 @@ export function GoogleMapCanvas({
           paths,
           strokeColor: '#205A3E',
           strokeOpacity: 0.78,
-          strokeWeight: 2,
+          strokeWeight: 2.2,
           fillColor: '#39865F',
           fillOpacity: 0.08,
           clickable: false,
@@ -428,6 +458,50 @@ export function GoogleMapCanvas({
           map,
         });
         handles.push({ clear: () => poly.setMap(null) });
+      }
+    }
+
+    if (draftBoundaryVertices && draftBoundaryVertices.length > 0) {
+      if (draftBoundaryVertices.length >= 3) {
+        const draftPoly = new gmaps.Polygon({
+          paths: [draftBoundaryVertices],
+          strokeColor: '#B45309',
+          strokeOpacity: 0.9,
+          strokeWeight: 2.5,
+          fillColor: '#F59E0B',
+          fillOpacity: 0.14,
+          clickable: false,
+          zIndex: 20,
+          map,
+        });
+        handles.push({ clear: () => draftPoly.setMap(null) });
+      } else if (draftBoundaryVertices.length === 2 && gmaps.Polyline) {
+        const draftLine = new gmaps.Polyline({
+          path: draftBoundaryVertices,
+          strokeColor: '#B45309',
+          strokeOpacity: 0.9,
+          strokeWeight: 2.5,
+          zIndex: 20,
+          map,
+        });
+        handles.push({ clear: () => draftLine.setMap(null) });
+      }
+
+      if (gmaps.Circle) {
+        draftBoundaryVertices.forEach((pt, idx) => {
+          const vertexCircle = new gmaps.Circle({
+            center: pt,
+            radius: 6,
+            strokeColor: '#FFFFFF',
+            strokeOpacity: 1,
+            strokeWeight: 2,
+            fillColor: idx === 0 ? '#ED2637' : '#B45309',
+            fillOpacity: 1,
+            zIndex: 22,
+            map,
+          });
+          handles.push({ clear: () => vertexCircle.setMap(null) });
+        });
       }
     }
 
@@ -451,7 +525,7 @@ export function GoogleMapCanvas({
     }
 
     geoOverlaysRef.current = handles;
-  }, [campusBoundaryGeoJson, markers, loadedBundle]);
+  }, [campusBoundaryGeoJson, communityBoundaryGeoJson, draftBoundaryVertices, markers, loadedBundle]);
 
   // 5. Render Polylines (white halo + primary track/route/dashed lines)
   useEffect(() => {

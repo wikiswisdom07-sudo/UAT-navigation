@@ -541,3 +541,150 @@ export function isCommunityDiscoveryOperational(
   if (!boundary.is_discovery_enabled) return false;
   return validateBoundaryPolygonGeoJson(boundary.boundary_geojson).valid;
 }
+
+export interface PolylineBoundaryValidationResult {
+  valid: boolean;
+  outsidePointCount: number;
+  crossingSegmentIndex: number | null;
+  reason: string | null;
+}
+
+function segmentCrossesRingInterior(
+  a: [number, number],
+  b: [number, number],
+  ring: Array<[number, number]>,
+  mustBeInsideRing: boolean,
+): boolean {
+  for (let i = 0; i < ring.length - 1; i++) {
+    const r1 = ring[i];
+    const r2 = ring[i + 1];
+    const o1 = orientation(a, b, r1);
+    const o2 = orientation(a, b, r2);
+    const o3 = orientation(r1, r2, a);
+    const o4 = orientation(r1, r2, b);
+
+    // Proper strict crossing between segment interiors
+    if (
+      ((o1 === 1 && o2 === 2) || (o1 === 2 && o2 === 1)) &&
+      ((o3 === 1 && o4 === 2) || (o3 === 2 && o4 === 1))
+    ) {
+      return true;
+    }
+  }
+
+  // Sample subdivisions along the segment to catch tangency/corner exits on concave rings or holes
+  for (const t of [0.25, 0.5, 0.75]) {
+    const lng = a[0] + (b[0] - a[0]) * t;
+    const lat = a[1] + (b[1] - a[1]) * t;
+    const inRing = isPointInRing(lng, lat, ring);
+    if (mustBeInsideRing && !inRing) {
+      return true;
+    }
+    if (!mustBeInsideRing && inRing) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Validates that an entire route polyline (every vertex and every consecutive segment)
+ * stays strictly within the approved GeoJSON Polygon outer ring and outside any holes.
+ * Never clips or alters external route polylines.
+ */
+export function validatePolylineInsidePolygon(
+  points: Array<{ lat?: number; lng?: number; latitude?: number; longitude?: number }>,
+  geoJson: unknown,
+): PolylineBoundaryValidationResult {
+  const validated = validateBoundaryPolygonGeoJson(geoJson);
+  if (!validated.valid || !validated.normalizedPolygon) {
+    return {
+      valid: false,
+      outsidePointCount: points.length,
+      crossingSegmentIndex: null,
+      reason: 'Approved Toru-Orua boundary polygon is missing or invalid.',
+    };
+  }
+
+  if (!Array.isArray(points) || points.length < 2) {
+    return {
+      valid: false,
+      outsidePointCount: points?.length ?? 0,
+      crossingSegmentIndex: null,
+      reason: 'Route path does not contain enough geometry points for boundary validation.',
+    };
+  }
+
+  const normalizedPts: Array<[number, number]> = [];
+  let outsidePointCount = 0;
+
+  for (const pt of points) {
+    const lat = typeof pt.lat === 'number' ? pt.lat : pt.latitude;
+    const lng = typeof pt.lng === 'number' ? pt.lng : pt.longitude;
+    if (
+      typeof lat !== 'number' ||
+      typeof lng !== 'number' ||
+      !isValidCoordinatePair(lat, lng)
+    ) {
+      return {
+        valid: false,
+        outsidePointCount: points.length,
+        crossingSegmentIndex: null,
+        reason: 'Route geometry contains invalid WGS84 coordinates.',
+      };
+    }
+
+    if (!isPointInsidePolygon(lat, lng, validated.normalizedPolygon)) {
+      outsidePointCount += 1;
+    }
+    normalizedPts.push([lng, lat]);
+  }
+
+  if (outsidePointCount > 0) {
+    return {
+      valid: false,
+      outsidePointCount,
+      crossingSegmentIndex: null,
+      reason:
+        'Calculated walking route passes outside the approved Toru-Orua community coverage boundary.',
+    };
+  }
+
+  const [outerRing, ...holes] = validated.normalizedPolygon.coordinates;
+  for (let i = 0; i < normalizedPts.length - 1; i++) {
+    const a = normalizedPts[i];
+    const b = normalizedPts[i + 1];
+    if (pointsEqual(a, b, 1e-9)) continue;
+
+    if (segmentCrossesRingInterior(a, b, outerRing, true)) {
+      return {
+        valid: false,
+        outsidePointCount: 0,
+        crossingSegmentIndex: i,
+        reason:
+          'Calculated walking route segment crosses outside the approved Toru-Orua community boundary.',
+      };
+    }
+
+    for (const hole of holes) {
+      if (segmentCrossesRingInterior(a, b, hole, false)) {
+        return {
+          valid: false,
+          outsidePointCount: 0,
+          crossingSegmentIndex: i,
+          reason:
+            'Calculated walking route segment enters an excluded zone inside the coverage boundary.',
+        };
+      }
+    }
+  }
+
+  return {
+    valid: true,
+    outsidePointCount: 0,
+    crossingSegmentIndex: null,
+    reason: null,
+  };
+}
+

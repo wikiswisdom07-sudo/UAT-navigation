@@ -111,6 +111,8 @@ interface CampusMapProviderCanvasProps {
   onCenterOnUser?: () => void;
   heightClassName?: string;
   campusBoundaryGeoJson?: unknown;
+  communityBoundaryGeoJson?: unknown;
+  draftBoundaryVertices?: Array<{ lat: number; lng: number }> | null;
   showBuildingLabels?: boolean;
   showStatusChip?: boolean;
   fullScreenActive?: boolean;
@@ -151,6 +153,8 @@ export function CampusMapProviderCanvas({
   onCenterOnUser,
   heightClassName = 'h-[420px] sm:h-[500px]',
   campusBoundaryGeoJson = null,
+  communityBoundaryGeoJson = null,
+  draftBoundaryVertices = null,
   showBuildingLabels = true,
   showStatusChip = true,
   fullScreenActive,
@@ -433,6 +437,8 @@ export function CampusMapProviderCanvas({
           recenterKey={recenterKey}
           heightClassName={resolvedHeightClass}
           campusBoundaryGeoJson={campusBoundaryGeoJson}
+          communityBoundaryGeoJson={communityBoundaryGeoJson}
+          draftBoundaryVertices={draftBoundaryVertices}
           showBuildingLabels={showBuildingLabels}
           onViewportChange={setPreservedViewport}
           zoomInTrigger={zoomInTrigger}
@@ -457,6 +463,8 @@ export function CampusMapProviderCanvas({
           recenterKey={recenterKey}
           heightClassName={resolvedHeightClass}
           campusBoundaryGeoJson={campusBoundaryGeoJson}
+          communityBoundaryGeoJson={communityBoundaryGeoJson}
+          draftBoundaryVertices={draftBoundaryVertices}
           showBuildingLabels={showBuildingLabels}
           onViewportChange={setPreservedViewport}
           zoomInTrigger={zoomInTrigger}

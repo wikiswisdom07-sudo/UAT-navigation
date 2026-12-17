@@ -6,7 +6,13 @@ import {
 } from '../../config/storage';
 import {
   getGoogleMapsLoaderState,
+  getGooglePlacesCapabilityState,
+  getGoogleRoutesCapabilityState,
   probeGoogleMapsAvailability,
+  probeGooglePlacesAvailability,
+  probeGoogleRoutesAvailability,
+  type GooglePlacesCapabilityState,
+  type GoogleRoutesCapabilityState,
 } from '../map/googleMapsLoader';
 import { mapSupabaseError } from './errorMapper';
 import type { Database } from './schema.types';
@@ -75,6 +81,8 @@ export type SystemHealthCheckId =
   | 'google_maps_configuration'
   | 'google_maps_script_init'
   | 'google_maps_layers'
+  | 'google_places_capability'
+  | 'google_routes_capability'
   | 'openstreetmap_fallback'
   | 'browser_gps_availability'
   | 'geolocation_permissions'
@@ -130,6 +138,8 @@ export interface StorageSelfTestResult {
 
 export interface DiagnosticsOptions {
   probeGoogleMaps?: boolean;
+  probeGooglePlaces?: boolean;
+  probeGoogleRoutes?: boolean;
   probeOpenStreetMap?: boolean;
   latestStorageSelfTest?: StorageSelfTestResult | null;
 }
@@ -327,10 +337,14 @@ async function checkOpenStreetMapFallback(
 function buildGoogleMapsDiagnosticsChecks(params: {
   enabledProviders: string[];
   probeResult: Awaited<ReturnType<typeof probeGoogleMapsAvailability>> | null;
+  placesProbeResult: GooglePlacesCapabilityState | null;
+  routesProbeResult: GoogleRoutesCapabilityState | null;
 }): {
   configCheck: SystemHealthCheckItem;
   scriptCheck: SystemHealthCheckItem;
   layersCheck: SystemHealthCheckItem;
+  placesCheck: SystemHealthCheckItem;
+  routesCheck: SystemHealthCheckItem;
 } {
   const { isConfigured, hasRawKey } = APP_ENV_CONFIG.googleMaps;
   const runtimeState = getGoogleMapsLoaderState();
@@ -466,7 +480,107 @@ function buildGoogleMapsDiagnosticsChecks(params: {
     };
   }
 
-  return { configCheck, scriptCheck, layersCheck };
+  const activePlacesState = params.placesProbeResult ?? getGooglePlacesCapabilityState();
+  let placesCheck: SystemHealthCheckItem;
+  if (!isConfigured) {
+    placesCheck = {
+      id: 'google_places_capability',
+      label: 'Google Places Discovery (Optional)',
+      subtitle: 'Places API (New) Toru-Orua community search',
+      status: 'Not configured',
+      message:
+        'Optional VITE_GOOGLE_MAPS_API_KEY is unset. Verified UAT campus search and OpenStreetMap navigation remain unaffected.',
+    };
+  } else if (activePlacesState.status === 'ready') {
+    placesCheck = {
+      id: 'google_places_capability',
+      label: 'Google Places Discovery (Optional)',
+      subtitle: 'Places API (New) Toru-Orua community search',
+      status: 'Operational',
+      message: activePlacesState.message,
+    };
+  } else if (
+    activePlacesState.status === 'disabled_api' ||
+    activePlacesState.status === 'permission_denied' ||
+    activePlacesState.status === 'quota_error'
+  ) {
+    placesCheck = {
+      id: 'google_places_capability',
+      label: 'Google Places Discovery (Optional)',
+      subtitle: 'Places API (New) Toru-Orua community search',
+      status: 'Requires attention',
+      message: activePlacesState.message,
+    };
+  } else if (activePlacesState.status === 'unavailable') {
+    placesCheck = {
+      id: 'google_places_capability',
+      label: 'Google Places Discovery (Optional)',
+      subtitle: 'Places API (New) Toru-Orua community search',
+      status: 'Failed',
+      message: activePlacesState.message,
+    };
+  } else {
+    placesCheck = {
+      id: 'google_places_capability',
+      label: 'Google Places Discovery (Optional)',
+      subtitle: 'Places API (New) Toru-Orua community search',
+      status: 'Not tested',
+      message:
+        'Places API (New) has not been probed yet. Click "Test Connection" to verify community discovery availability.',
+    };
+  }
+
+  const activeRoutesState = params.routesProbeResult ?? getGoogleRoutesCapabilityState();
+  let routesCheck: SystemHealthCheckItem;
+  if (!isConfigured) {
+    routesCheck = {
+      id: 'google_routes_capability',
+      label: 'Google Walking Routes (Optional)',
+      subtitle: 'Toru-Orua off-campus pedestrian routing',
+      status: 'Not configured',
+      message:
+        'Optional VITE_GOOGLE_MAPS_API_KEY is unset. Verified UAT campus Dijkstra routing remains operational.',
+    };
+  } else if (activeRoutesState.status === 'ready') {
+    routesCheck = {
+      id: 'google_routes_capability',
+      label: 'Google Walking Routes (Optional)',
+      subtitle: 'Toru-Orua off-campus pedestrian routing',
+      status: 'Operational',
+      message: activeRoutesState.message,
+    };
+  } else if (
+    activeRoutesState.status === 'disabled_api' ||
+    activeRoutesState.status === 'permission_denied' ||
+    activeRoutesState.status === 'quota_error'
+  ) {
+    routesCheck = {
+      id: 'google_routes_capability',
+      label: 'Google Walking Routes (Optional)',
+      subtitle: 'Toru-Orua off-campus pedestrian routing',
+      status: 'Requires attention',
+      message: activeRoutesState.message,
+    };
+  } else if (activeRoutesState.status === 'unavailable') {
+    routesCheck = {
+      id: 'google_routes_capability',
+      label: 'Google Walking Routes (Optional)',
+      subtitle: 'Toru-Orua off-campus pedestrian routing',
+      status: 'Failed',
+      message: activeRoutesState.message,
+    };
+  } else {
+    routesCheck = {
+      id: 'google_routes_capability',
+      label: 'Google Walking Routes (Optional)',
+      subtitle: 'Toru-Orua off-campus pedestrian routing',
+      status: 'Not tested',
+      message:
+        'Google Walking Routes library has not been probed yet. Click "Test Connection" to verify community routing availability.',
+    };
+  }
+
+  return { configCheck, scriptCheck, layersCheck, placesCheck, routesCheck };
 }
 
 /**
@@ -495,6 +609,8 @@ export async function runSupabaseConnectionDiagnostics(
         buildGoogleMapsDiagnosticsChecks({
           enabledProviders: ['leaflet_osm', 'campus_only'],
           probeResult: null,
+          placesProbeResult: null,
+          routesProbeResult: null,
         }),
       ),
     ]);
@@ -545,6 +661,8 @@ export async function runSupabaseConnectionDiagnostics(
       googleChecks.configCheck,
       googleChecks.scriptCheck,
       googleChecks.layersCheck,
+      googleChecks.placesCheck,
+      googleChecks.routesCheck,
       osmCheck,
       gpsAvailability,
       gpsPermissions,
@@ -964,12 +1082,28 @@ export async function runSupabaseConnectionDiagnostics(
       ? await probeGoogleMapsAvailability(APP_ENV_CONFIG.googleMaps.apiKey)
       : null;
 
+  const placesProbeResult =
+    (options?.probeGooglePlaces || options?.probeGoogleMaps) &&
+    APP_ENV_CONFIG.googleMaps.isConfigured
+      ? await probeGooglePlacesAvailability(APP_ENV_CONFIG.googleMaps.apiKey, {
+          verifyLiveSearch: Boolean(options?.probeGooglePlaces),
+        })
+      : null;
+
+  const routesProbeResult =
+    (options?.probeGoogleRoutes || options?.probeGoogleMaps) &&
+    APP_ENV_CONFIG.googleMaps.isConfigured
+      ? await probeGoogleRoutesAvailability(APP_ENV_CONFIG.googleMaps.apiKey)
+      : null;
+
   const [osmCheck, googleChecks] = await Promise.all([
     checkOpenStreetMapFallback(Boolean(options?.probeOpenStreetMap), isOnline),
     Promise.resolve(
       buildGoogleMapsDiagnosticsChecks({
         enabledProviders,
         probeResult,
+        placesProbeResult,
+        routesProbeResult,
       }),
     ),
   ]);
@@ -1048,6 +1182,8 @@ export async function runSupabaseConnectionDiagnostics(
     googleChecks.configCheck,
     googleChecks.scriptCheck,
     googleChecks.layersCheck,
+    googleChecks.placesCheck,
+    googleChecks.routesCheck,
     osmCheck,
     gpsAvailability,
     gpsPermissions,

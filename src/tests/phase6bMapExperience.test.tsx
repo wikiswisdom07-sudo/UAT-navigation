@@ -331,7 +331,7 @@ describe('Phase 6B: Google Maps-Inspired Map UX, Viewport, Layers & Admin Previe
       </MemoryRouter>,
     );
 
-    const searchInput = await screen.findByPlaceholderText('Search UAT campus');
+    const searchInput = await screen.findByPlaceholderText(/Search UAT campus/i);
     // No place drawer open by default -> unobstructed map
     expect(screen.queryByRole('complementary', { name: /Campus place and route panel/i })).not.toBeInTheDocument();
 
@@ -339,7 +339,7 @@ describe('Phase 6B: Google Maps-Inspired Map UX, Viewport, Layers & Admin Previe
     const libFilterBtn = screen.getByRole('button', { name: 'Library' });
     fireEvent.click(libFilterBtn);
     expect(libFilterBtn).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.click(screen.getByRole('button', { name: 'All Places' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All Categories' }));
 
     // Search suggestion by abbreviation ("FOS") -> select result -> Preview Card opens
     fireEvent.focus(searchInput);

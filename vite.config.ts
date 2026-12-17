@@ -93,7 +93,11 @@ export default defineConfig(({mode}) => {
             },
             {
               urlPattern:
-                /^https:\/\/(?:maps\.googleapis\.com|maps\.gstatic\.com|maps\.google\.com|khms\d*\.googleapis\.com|mt\d*\.googleapis\.com|streetviewpixels-pa\.googleapis\.com|[^/]+\.ggpht\.com)\/.*/i,
+                /^https:\/\/(?:maps\.googleapis\.com|routes\.googleapis\.com|places\.googleapis\.com|maps\.gstatic\.com|maps\.google\.com|khms\d*\.googleapis\.com|mt\d*\.googleapis\.com|streetviewpixels-pa\.googleapis\.com|[^/]+\.ggpht\.com)\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/api\/routes\/.*/i,
               handler: 'NetworkOnly',
             },
             {

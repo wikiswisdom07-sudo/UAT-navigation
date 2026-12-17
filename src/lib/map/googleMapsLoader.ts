@@ -20,6 +20,16 @@ export type GooglePlacesCapabilityStatus =
   | 'invalid_request'
   | 'unavailable';
 
+export type GoogleRoutesCapabilityStatus =
+  | 'unconfigured'
+  | 'unknown'
+  | 'ready'
+  | 'disabled_api'
+  | 'permission_denied'
+  | 'quota_error'
+  | 'invalid_request'
+  | 'unavailable';
+
 export interface GoogleMapsLoaderState {
   status: GoogleMapsRuntimeStatus;
   message: string;
@@ -29,6 +39,12 @@ export interface GoogleMapsLoaderState {
 export interface GooglePlacesCapabilityState {
   status: GooglePlacesCapabilityStatus;
   photosSupported: boolean;
+  message: string;
+  checkedAtIso: string | null;
+}
+
+export interface GoogleRoutesCapabilityState {
+  status: GoogleRoutesCapabilityStatus;
   message: string;
   checkedAtIso: string | null;
 }
@@ -151,6 +167,42 @@ export interface GooglePlacesLibraryLike {
   AutocompleteSessionToken?: new () => unknown;
 }
 
+export interface GoogleRoutesStepLike {
+  instructions?: string | null;
+  maneuver?: string | null;
+  distanceMeters?: number | null;
+  durationMillis?: number | null;
+  staticDurationMillis?: number | null;
+  path?: GooglePlaceLocationLike[] | null;
+}
+
+export interface GoogleRoutesLegLike {
+  steps?: GoogleRoutesStepLike[] | null;
+  distanceMeters?: number | null;
+  durationMillis?: number | null;
+}
+
+export interface GoogleRoutesRouteLike {
+  path?: GooglePlaceLocationLike[] | null;
+  distanceMeters?: number | null;
+  durationMillis?: number | null;
+  warnings?: string[] | null;
+  legs?: GoogleRoutesLegLike[] | null;
+  viewport?: unknown;
+}
+
+export interface GoogleRoutesLibraryLike {
+  Route: {
+    computeRoutes: (request: {
+      origin: { lat: number; lng: number };
+      destination: { lat: number; lng: number };
+      travelMode: 'WALKING';
+      fields: string[];
+      internalUsageAttributionIds?: string[];
+    }) => Promise<{ routes?: GoogleRoutesRouteLike[] }>;
+  };
+}
+
 export interface GoogleMapsGlobalApi {
   maps?: {
     importLibrary?: (name: string) => Promise<Record<string, unknown>>;
@@ -227,6 +279,7 @@ export interface GoogleMapsGlobalApi {
       }) => GoogleMapsAdvancedMarkerLike;
     };
     places?: Partial<GooglePlacesLibraryLike>;
+    routes?: Partial<GoogleRoutesLibraryLike>;
   };
 }
 
@@ -265,15 +318,23 @@ let currentPlacesState: GooglePlacesCapabilityState = {
   checkedAtIso: null,
 };
 
+let currentRoutesState: GoogleRoutesCapabilityState = {
+  status: 'unknown',
+  message: 'Google Routes capability has not been checked yet.',
+  checkedAtIso: null,
+};
+
 let inFlightPromise: Promise<LoadedGoogleMapsBundle> | null = null;
 let cachedReadyBundle: LoadedGoogleMapsBundle | null = null;
 let cachedPlacesLib: GooglePlacesLibraryLike | null = null;
+let cachedRoutesLib: GoogleRoutesLibraryLike | null = null;
 let lastLoadedKey = '';
 let authHookInstalled = false;
 let consoleObserverInstalled = false;
 let originalConsoleError: ((...args: unknown[]) => void) | null = null;
 const listeners = new Set<(state: GoogleMapsLoaderState) => void>();
 const placesListeners = new Set<(state: GooglePlacesCapabilityState) => void>();
+const routesListeners = new Set<(state: GoogleRoutesCapabilityState) => void>();
 
 function notifyListeners(next: GoogleMapsLoaderState) {
   currentState = next;
@@ -297,12 +358,27 @@ function notifyPlacesListeners(next: GooglePlacesCapabilityState) {
   }
 }
 
+function notifyRoutesListeners(next: GoogleRoutesCapabilityState) {
+  currentRoutesState = next;
+  for (const cb of routesListeners) {
+    try {
+      cb(next);
+    } catch {
+      // Ignore subscriber failure
+    }
+  }
+}
+
 export function getGoogleMapsLoaderState(): GoogleMapsLoaderState {
   return currentState;
 }
 
 export function getGooglePlacesCapabilityState(): GooglePlacesCapabilityState {
   return currentPlacesState;
+}
+
+export function getGoogleRoutesCapabilityState(): GoogleRoutesCapabilityState {
+  return currentRoutesState;
 }
 
 export function subscribeGoogleMapsStatus(
@@ -320,6 +396,15 @@ export function subscribeGooglePlacesCapability(
   placesListeners.add(cb);
   return () => {
     placesListeners.delete(cb);
+  };
+}
+
+export function subscribeGoogleRoutesCapability(
+  cb: (state: GoogleRoutesCapabilityState) => void,
+): () => void {
+  routesListeners.add(cb);
+  return () => {
+    routesListeners.delete(cb);
   };
 }
 
@@ -461,6 +546,101 @@ export function markGooglePlacesPhotosUnsupported() {
   });
 }
 
+export function classifyGoogleRoutesError(err: unknown): {
+  status: GoogleRoutesCapabilityStatus;
+  message: string;
+  haltQueries: boolean;
+} {
+  const raw =
+    typeof err === 'string'
+      ? err
+      : err instanceof Error
+        ? `${err.name} ${err.message}`
+        : typeof err === 'object' && err !== null
+          ? JSON.stringify(err)
+          : String(err ?? '');
+  const lower = raw.toLowerCase();
+
+  if (
+    lower.includes('resource_exhausted') ||
+    lower.includes('over_query_limit') ||
+    lower.includes('429') ||
+    lower.includes('quota') ||
+    lower.includes('rate limit')
+  ) {
+    return {
+      status: 'quota_error',
+      message:
+        'Google Routes API quota or rate limit exceeded. Off-campus walking routing is paused cleanly; verified UAT campus routing remains active.',
+      haltQueries: true,
+    };
+  }
+
+  if (
+    lower.includes('has not been used') ||
+    lower.includes('is disabled') ||
+    lower.includes('routes api') ||
+    lower.includes('directions-backend') ||
+    lower.includes('apinotactivated') ||
+    lower.includes('routes library')
+  ) {
+    return {
+      status: 'disabled_api',
+      message:
+        'Google Routes API is not enabled for this API key or project. Verified UAT campus routing remains operational.',
+      haltQueries: true,
+    };
+  }
+
+  if (
+    lower.includes('permission_denied') ||
+    lower.includes('request_denied') ||
+    lower.includes('403') ||
+    lower.includes('forbidden') ||
+    lower.includes('referer') ||
+    lower.includes('invalid key') ||
+    lower.includes('api key not valid') ||
+    lower.includes('billing')
+  ) {
+    return {
+      status: 'permission_denied',
+      message:
+        'Google Routes API denied access for this key, referrer, or billing profile. Off-campus walking directions are paused cleanly.',
+      haltQueries: true,
+    };
+  }
+
+  if (lower.includes('invalid_argument') || lower.includes('400')) {
+    return {
+      status: 'invalid_request',
+      message:
+        'Google Routes rejected a malformed waypoint or walking parameter.',
+      haltQueries: false,
+    };
+  }
+
+  return {
+    status: 'unavailable',
+    message:
+      'Google Routes service is temporarily unreachable. Verified UAT campus routing remains operational.',
+    haltQueries: false,
+  };
+}
+
+export function reportGoogleRoutesRuntimeError(err: unknown): GoogleRoutesCapabilityState {
+  const classified = classifyGoogleRoutesError(err);
+  const next: GoogleRoutesCapabilityState = {
+    status: classified.status,
+    message: classified.message,
+    checkedAtIso: new Date().toISOString(),
+  };
+  if (classified.haltQueries) {
+    cachedRoutesLib = null;
+  }
+  notifyRoutesListeners(next);
+  return next;
+}
+
 function installErrorObservers() {
   if (typeof window === 'undefined') return;
 
@@ -490,6 +670,11 @@ function installErrorObservers() {
         message: 'Google Places unavailable because Google Maps key authentication failed.',
         checkedAtIso: new Date().toISOString(),
       });
+      notifyRoutesListeners({
+        status: 'permission_denied',
+        message: 'Google Routes unavailable because Google Maps key authentication failed.',
+        checkedAtIso: new Date().toISOString(),
+      });
     };
   }
 
@@ -510,6 +695,11 @@ function installErrorObservers() {
         notifyPlacesListeners({
           status: classified.status === 'quota_error' ? 'quota_error' : 'permission_denied',
           photosSupported: false,
+          message: classified.message,
+          checkedAtIso: new Date().toISOString(),
+        });
+        notifyRoutesListeners({
+          status: classified.status === 'quota_error' ? 'quota_error' : 'permission_denied',
           message: classified.message,
           checkedAtIso: new Date().toISOString(),
         });
@@ -629,6 +819,11 @@ export async function loadGoogleMapsApi(
     notifyPlacesListeners({
       status: trimmedKey ? 'permission_denied' : 'unconfigured',
       photosSupported: false,
+      message: msg,
+      checkedAtIso: new Date().toISOString(),
+    });
+    notifyRoutesListeners({
+      status: trimmedKey ? 'permission_denied' : 'unconfigured',
       message: msg,
       checkedAtIso: new Date().toISOString(),
     });
@@ -907,6 +1102,95 @@ export async function loadGooglePlacesLibrary(apiKey: string): Promise<{
 }
 
 /**
+ * Loads the modern Maps JS Routes library (`google.maps.importLibrary('routes')`)
+ * for pedestrian walking routes (`Route.computeRoutes`), with circuit-breaker latching.
+ */
+export async function loadGoogleRoutesLibrary(apiKey: string): Promise<{
+  ok: boolean;
+  routesLib: GoogleRoutesLibraryLike | null;
+  capability: GoogleRoutesCapabilityState;
+}> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey || !isValidGoogleMapsApiKey(trimmedKey)) {
+    const cap: GoogleRoutesCapabilityState = {
+      status: trimmedKey ? 'permission_denied' : 'unconfigured',
+      message: trimmedKey
+        ? 'Google Maps API key format is invalid; Google Routes client fallback is disabled.'
+        : 'Optional VITE_GOOGLE_MAPS_API_KEY is not configured.',
+      checkedAtIso: new Date().toISOString(),
+    };
+    notifyRoutesListeners(cap);
+    return { ok: false, routesLib: null, capability: cap };
+  }
+
+  if (
+    lastLoadedKey === trimmedKey &&
+    (currentRoutesState.status === 'disabled_api' ||
+      currentRoutesState.status === 'permission_denied' ||
+      currentRoutesState.status === 'quota_error')
+  ) {
+    return { ok: false, routesLib: null, capability: currentRoutesState };
+  }
+
+  const mapsBundle = await loadGoogleMapsApi(trimmedKey);
+  if (!mapsBundle.ok || !mapsBundle.gmaps) {
+    const mappedStatus: GoogleRoutesCapabilityStatus =
+      mapsBundle.status === 'quota_error'
+        ? 'quota_error'
+        : mapsBundle.status === 'auth_error'
+          ? 'permission_denied'
+          : 'unavailable';
+    const cap: GoogleRoutesCapabilityState = {
+      status: mappedStatus,
+      message: mapsBundle.message,
+      checkedAtIso: new Date().toISOString(),
+    };
+    notifyRoutesListeners(cap);
+    return { ok: false, routesLib: null, capability: cap };
+  }
+
+  if (cachedRoutesLib && lastLoadedKey === trimmedKey && currentRoutesState.status === 'ready') {
+    return { ok: true, routesLib: cachedRoutesLib, capability: currentRoutesState };
+  }
+
+  const gmaps = mapsBundle.gmaps;
+  let resolvedRoutes: Partial<GoogleRoutesLibraryLike> | null = gmaps.routes ?? null;
+
+  if (typeof gmaps.importLibrary === 'function') {
+    try {
+      resolvedRoutes = (await gmaps.importLibrary('routes')) as Partial<GoogleRoutesLibraryLike>;
+    } catch (err) {
+      const cap = reportGoogleRoutesRuntimeError(err);
+      return { ok: false, routesLib: null, capability: cap };
+    }
+  }
+
+  const hasModernRoutes =
+    Boolean(resolvedRoutes?.Route) &&
+    typeof resolvedRoutes?.Route?.computeRoutes === 'function';
+
+  if (!hasModernRoutes || !resolvedRoutes?.Route) {
+    const cap: GoogleRoutesCapabilityState = {
+      status: 'disabled_api',
+      message:
+        'Maps JS Routes library (`Route.computeRoutes`) is unavailable for this key or browser session.',
+      checkedAtIso: new Date().toISOString(),
+    };
+    notifyRoutesListeners(cap);
+    return { ok: false, routesLib: null, capability: cap };
+  }
+
+  cachedRoutesLib = resolvedRoutes as GoogleRoutesLibraryLike;
+  const cap: GoogleRoutesCapabilityState = {
+    status: 'ready',
+    message: 'Google Maps Routes library initialized and ready for pedestrian community routing.',
+    checkedAtIso: new Date().toISOString(),
+  };
+  notifyRoutesListeners(cap);
+  return { ok: true, routesLib: cachedRoutesLib, capability: cap };
+}
+
+/**
  * Explicitly probes Google Maps script initialization & authentication for System Health checks.
  */
 export async function probeGoogleMapsAvailability(
@@ -978,12 +1262,23 @@ export async function probeGooglePlacesAvailability(
 }
 
 /**
+ * Probes Google Routes library readiness for System Health diagnostics without triggering paid route calls.
+ */
+export async function probeGoogleRoutesAvailability(
+  apiKey: string,
+): Promise<GoogleRoutesCapabilityState> {
+  const { capability } = await loadGoogleRoutesLibrary(apiKey);
+  return capability;
+}
+
+/**
  * Resets internal loader state cleanly for isolated unit/integration tests.
  */
 export function resetGoogleMapsLoaderForTests() {
   inFlightPromise = null;
   cachedReadyBundle = null;
   cachedPlacesLib = null;
+  cachedRoutesLib = null;
   lastLoadedKey = '';
   if (consoleObserverInstalled && originalConsoleError) {
     console.error = originalConsoleError;
@@ -1000,6 +1295,11 @@ export function resetGoogleMapsLoaderForTests() {
     status: 'unknown',
     photosSupported: false,
     message: 'Google Places capability has not been checked yet.',
+    checkedAtIso: null,
+  };
+  currentRoutesState = {
+    status: 'unknown',
+    message: 'Google Routes capability has not been checked yet.',
     checkedAtIso: null,
   };
 }

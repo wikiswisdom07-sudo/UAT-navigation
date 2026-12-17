@@ -23,6 +23,8 @@ export type CoverageBoundaryRow =
   Database['public']['Tables']['coverage_boundaries']['Row'];
 export type CommunityPlaceCurationRow =
   Database['public']['Tables']['community_place_curations']['Row'];
+export type CampusGatewayRow =
+  Database['public']['Tables']['campus_gateways']['Row'];
 
 export interface PublicSiteMediaRecord extends SiteMediaAssetRow {
   publicUrl: string;
@@ -87,6 +89,7 @@ export interface PublicNavigationGraphBundle {
   nodes: GraphNode[];
   edges: GraphEdge[];
   entrances: EntranceRow[];
+  gateways?: CampusGatewayRow[];
   activeClosures: PublicRouteClosureRow[];
   activeClosedEdgeIds: Set<string>;
   error: string | null;
@@ -100,7 +103,8 @@ function isMissingPhase8aSchemaError(err: { code?: string; message?: string } | 
     code === '42P01' ||
     code === 'PGRST205' ||
     msg.includes('coverage_boundaries') ||
-    msg.includes('community_place_curations')
+    msg.includes('community_place_curations') ||
+    msg.includes('campus_gateways')
   );
 }
 
@@ -417,6 +421,7 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
       nodes: [],
       edges: [],
       entrances: [],
+      gateways: [],
       activeClosures: [],
       activeClosedEdgeIds: new Set(),
       error: null,
@@ -424,7 +429,7 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
   }
 
   try {
-    const [nodesRes, edgesRes, entrancesRes, closuresRes] = await Promise.all([
+    const [nodesRes, edgesRes, entrancesRes, closuresRes, gatewaysRes] = await Promise.all([
       supabase
         .from('navigation_nodes')
         .select('*')
@@ -446,6 +451,12 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
         .from('route_closures')
         .select('*')
         .eq('is_active', true),
+      supabase
+        .from('campus_gateways')
+        .select('*')
+        .eq('publication_status', 'published')
+        .eq('verification_status', 'verified')
+        .eq('is_enabled', true),
     ]);
 
     const firstError =
@@ -456,11 +467,17 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
         nodes: [],
         edges: [],
         entrances: [],
+        gateways: [],
         activeClosures: [],
         activeClosedEdgeIds: new Set(),
         error: mapSupabaseError(firstError, 'load verified pedestrian network').userMessage,
       };
     }
+
+    const gateways =
+      !gatewaysRes.error || isMissingPhase8aSchemaError(gatewaysRes.error)
+        ? (gatewaysRes.data ?? [])
+        : [];
 
     const nodes: GraphNode[] = (nodesRes.data ?? []).map((n) => ({
       id: n.id,
@@ -488,6 +505,7 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
       nodes,
       edges,
       entrances: entrancesRes.data ?? [],
+      gateways,
       activeClosures,
       activeClosedEdgeIds,
       error: null,
@@ -498,6 +516,7 @@ export async function fetchPublicNavigationGraph(): Promise<PublicNavigationGrap
       nodes: [],
       edges: [],
       entrances: [],
+      gateways: [],
       activeClosures: [],
       activeClosedEdgeIds: new Set(),
       error: mapSupabaseError(err, 'load verified pedestrian network').userMessage,

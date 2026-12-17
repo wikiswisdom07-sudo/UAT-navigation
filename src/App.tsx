@@ -8,12 +8,14 @@ import { AdminAuthProvider } from './context/AdminAuthContext';
 import { SiteMediaProvider } from './context/SiteMediaContext';
 import { AdminActivityPage } from './pages/admin/AdminActivityPage';
 import { AdminCategoriesPage } from './pages/admin/AdminCategoriesPage';
+import { AdminCommunityPlacesPage } from './pages/admin/AdminCommunityPlacesPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import { AdminDepartmentsPage } from './pages/admin/AdminDepartmentsPage';
 import { AdminFacultiesPage } from './pages/admin/AdminFacultiesPage';
 import { AdminFieldMappingHubPage } from './pages/admin/AdminFieldMappingHubPage';
 import { AdminFieldSurveyHistoryPage } from './pages/admin/AdminFieldSurveyHistoryPage';
 import { AdminFieldSurveyRecorderPage } from './pages/admin/AdminFieldSurveyRecorderPage';
+import { AdminGatewaysPage } from './pages/admin/AdminGatewaysPage';
 import { AdminHelpPage } from './pages/admin/AdminHelpPage';
 import { AdminLocationFormPage } from './pages/admin/AdminLocationFormPage';
 import { AdminLocationsPage } from './pages/admin/AdminLocationsPage';
@@ -113,6 +115,22 @@ export default function App() {
             element={
               <RequireAdminAuth>
                 <AdminLocationFormPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/community-places"
+            element={
+              <RequireAdminAuth>
+                <AdminCommunityPlacesPage />
+              </RequireAdminAuth>
+            }
+          />
+          <Route
+            path="/admin-nav/gateways"
+            element={
+              <RequireAdminAuth>
+                <AdminGatewaysPage />
               </RequireAdminAuth>
             }
           />
